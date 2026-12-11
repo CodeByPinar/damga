@@ -162,6 +162,13 @@ final class Tsa
             if (!@rename("$tmp/r.tsr", $tokenFile) && !copy("$tmp/r.tsr", $tokenFile)) {
                 throw new \RuntimeException("Damga dosyası yazılamadı: $tokenFile");
             }
+            // Geçici dizinden taşınan dosya damga-seal grubunda kalır; web
+            // uygulamasının (indirme, dışa aktarım) okuyabilmesi için arşiv
+            // dizininin grubuna (damga) alınır.
+            $g = @filegroup(dirname($tokenFile));
+            if ($g !== false && @filegroup($tokenFile) !== $g) {
+                @chgrp($tokenFile, $g);
+            }
             @chmod($tokenFile, 0440);
             return $info;
         } finally {

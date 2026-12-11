@@ -8,7 +8,9 @@ namespace Damga;
  *   - dosya yerinde mi (saklama süresiyle silinmiş olanlar hariç),
  *   - dosyanın SHA-256 özeti kayıtla aynı mı,
  *   - zincir: önceki_zincir bir önceki mührün zinciri mi ve zincir yeniden hesaplanınca tutuyor mu,
- *   - zaman damgası dosyası kayıtlı özetle aynı mı ve openssl ile doğrulanıyor mu.
+ *   - zaman damgası dosyası kayıtlı özetle aynı mı ve openssl ile doğrulanıyor mu,
+ *   - dosya gün içindeki ara mühürlerdeki özetlerle başlıyor mu (Checkpoint).
+ * Ara mühür kayıtlarının kendisi de (dosya, zincir, damga) denetlenir.
  */
 final class Verifier
 {
@@ -18,6 +20,8 @@ final class Verifier
         'chain'   => 'Zincir kopuk',
         'token'   => 'Damga dosyası yok ya da değişmiş',
         'stamp'   => 'Damga doğrulanamadı',
+        'checkpoint' => 'Ara mühürle tutmuyor',
+        'cp'      => 'Ara mühür kaydı bozuk',
     ];
 
     /** Web'den istenir; zamanlayıcı bir sonraki çalışmasında yapar. */
@@ -78,6 +82,16 @@ final class Verifier
                 } elseif (!hash_equals($s['sha256'], (string) hash_file('sha256', $path))) {
                     $found['hash'] = 'Kayıtlı: ' . short_hash($s['sha256']) . ', bulunan: ' . short_hash((string) hash_file('sha256', $path));
                 }
+                if (!isset($found['missing'])) {
+                    try {
+                        $cp = Checkpoint::verifySeal($s, $path);
+                    } catch (\Throwable $e) {
+                        $cp = [$e->getMessage()];
+                    }
+                    if ($cp) {
+                        $found['checkpoint'] = implode('; ', array_slice($cp, 0, 5));
+                    }
+                }
                 if ($s['token_path']) {
                     $tok = Store::archivePath($s['token_path']);
                     if (!is_file($tok) || !hash_equals($s['token_sha256'], (string) hash_file('sha256', $tok))) {
@@ -96,6 +110,11 @@ final class Verifier
                     [$runId, $s['id'], $problem, mb_substr((string) $detail, 0, 500)]);
             }
             $failed += $found ? 1 : 0;
+        }
+        foreach (Checkpoint::verifyAll() as $f) {
+            Db::insert('INSERT INTO verify_failures (run_id, checkpoint_id, problem, detail) VALUES (?, ?, ?, ?)',
+                [$runId, $f['id'], 'cp', mb_substr($f['detail'], 0, 500)]);
+            $failed++;
         }
         Db::exec("UPDATE verify_runs SET status = 'done', finished_at = NOW(), checked = ?, failed = ? WHERE id = ?", [$checked, $failed, $runId]);
         if ($failed) {

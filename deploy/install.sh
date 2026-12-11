@@ -129,6 +129,9 @@ install -d -o root -g root -m 0751 "$DATA_DIR"
 install -d -o "$APP_USER" -g "$APP_USER" -m 0700 "$DATA_DIR/sessions"
 install -d -o syslog -g "$SEAL_USER" -m 2770 "$DATA_DIR/spool"
 install -d -o "$SEAL_USER" -g "$APP_USER" -m 2750 "$DATA_DIR/archive"
+# v0.2 ve öncesinde damga dosyaları (.tsr) damga-seal grubunda kalıyordu; web
+# uygulaması okuyamıyordu. Arşivdeki her şey damga grubunda olmalı.
+find "$DATA_DIR/archive" \! -group "$APP_USER" -exec chgrp "$APP_USER" {} + 2>/dev/null || true
 install -d -o "$APP_USER" -g "$APP_USER" -m 2770 "$DATA_DIR/exports"
 install -d -o "$SEAL_USER" -g "$SEAL_USER" -m 0750 "$DATA_DIR/state"
 install -d -o root -g root -m 0700 "$BACKUP_DIR"

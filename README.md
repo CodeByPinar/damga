@@ -4,9 +4,9 @@
 
 **5651 erişim kayıtlarını toplama, mühürleme ve saklama aracı**
 
-Syslog ile toplama · Günlük SHA-256 mühür ve zincir · RFC 3161 zaman damgası · Düzenli doğrulama · Talep üzerine paket
+Syslog ile toplama · Günlük SHA-256 mühür ve zincir · Saatlik ara mühür · RFC 3161 / Kamu SM zaman damgası · Düzenli doğrulama · Talep üzerine paket
 
-[![CI](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml) ![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.2.0-4338ca) ![PHP](https://img.shields.io/badge/PHP-8.3-777bb4?logo=php&logoColor=white) ![MariaDB](https://img.shields.io/badge/MariaDB-10.11-003545?logo=mariadb&logoColor=white) ![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04_LTS-e95420?logo=ubuntu&logoColor=white) [![Lisans](https://img.shields.io/badge/lisans-MIT-4338ca)](LICENSE)
+[![CI](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml) ![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.3.0-4338ca) ![PHP](https://img.shields.io/badge/PHP-8.3-777bb4?logo=php&logoColor=white) ![MariaDB](https://img.shields.io/badge/MariaDB-10.11-003545?logo=mariadb&logoColor=white) ![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04_LTS-e95420?logo=ubuntu&logoColor=white) [![Lisans](https://img.shields.io/badge/lisans-MIT-4338ca)](LICENSE)
 
 <br>
 
@@ -54,19 +54,23 @@ PHP 8.3 + MariaDB + rsyslog ile yazıldı. Framework, Composer bağımlılığı
  DHCP sunucusu  ──┼── syslog (UDP/TCP 514) ──► rsyslog ──► /var/lib/damga/spool/<ip>/<gün>.log
  Hotspot        ──┘                                              │
                                                                  │  damga-run.timer (10 dakikada bir)
+                                                                 ├──► her saat: açık dosyaların o ana kadarki özeti
+                                                                 │      ──► ara mühür ──► zincir ──► zaman damgası
                                                                  ▼
                    gün kapandı mı? ──► gzip ──► SHA-256 ──► zincir ──► RFC 3161 zaman damgası
                                                                  │
                                                                  ▼
                          /var/lib/damga/archive/<ip>/<yıl>/<gün>-1.log.gz  (salt okunur)
                          /var/lib/damga/archive/<ip>/<yıl>/<gün>-1.tsr     (zaman damgası)
+                         /var/lib/damga/archive/checkpoints/<yıl>/<ay>/<gün>/…txt,.tsr  (ara mühürler)
 ```
 
 1. **Toplama.** rsyslog, cihazlardan gelen kayıtları gönderen IP adresine göre günlük dosyalara yazar. Her satıra alınma zamanı ve gönderen adres eklenir. Tanımlanmamış bir adresten kayıt gelirse kaybolmasın diye kaynak kendiliğinden açılır ve panelde işaretlenir.
 2. **Mühür.** Gün bitip dosyaya 10 dakika yazılmayınca dosya sıkıştırılır ve SHA-256 özeti alınır. Zincir değeri hesaplanır: `SHA-256(önceki zincir | kaynak no | gün | parça | dosya özeti)`. Aradan bir gün silinir ya da bir dosya değiştirilirse sonraki günlerin zinciri tutmaz. Zincir veritabanında tetikleyiciyle yeniden hesaplanır; tutmayan kayıt eklenemez.
-3. **Zaman damgası.** Dosya özeti için RFC 3161 zaman damgası alınır ve dosyanın yanına `.tsr` olarak konur. Sağlayıcıya ulaşılamazsa mühür yine atılır, damga bir sonraki çalışmada alınır.
-4. **Doğrulama.** Varsayılan olarak 7 günde bir her dosya yeniden özetlenir, zincir baştan hesaplanır ve zaman damgaları `openssl ts -verify` ile doğrulanır. Sorun bulunursa ekibe e-posta gider.
-5. **Saklama.** Saklama süresi (varsayılan 730 gün) dolan günlerin dosyaları silinir; mühür kaydı ve özetler zincirin devamı için kalır. Veritabanı süresi dolmamış bir günün silinmesine ve 730 günden kısa saklama süresine izin vermez.
+3. **Ara mühür.** Gün kapanana kadar beklemeden, her saat (ayarlanabilir) açık gün dosyalarının o ana kadarki içeriğinin SHA-256 özeti alınır, tek bir metin dosyasına yazılır, ara mühür zincirine eklenir ve zaman damgası alınır. Gün mühürlenirken ve her doğrulamada, mühürlü dosyanın bu özetlerle başladığı denetlenir. Böylece bir kaydın fark edilmeden değiştirilebileceği süre bir günden en fazla bir saate iner. Sonraki ara mühür, açık dosyanın önceki ara mühürden sonra değiştirilip değiştirilmediğine de bakar.
+4. **Zaman damgası.** Dosya özeti için RFC 3161 zaman damgası alınır ve dosyanın yanına `.tsr` olarak konur. Sağlayıcıya ulaşılamazsa mühür yine atılır, damga bir sonraki çalışmada alınır.
+5. **Doğrulama.** Varsayılan olarak 7 günde bir her dosya yeniden özetlenir, ara mühürlerle karşılaştırılır, zincirler baştan hesaplanır ve zaman damgaları `openssl ts -verify` ile doğrulanır. Sorun bulunursa ekibe e-posta gider.
+6. **Saklama.** Saklama süresi (varsayılan 730 gün) dolan günlerin dosyaları silinir; mühür kaydı ve özetler zincirin devamı için kalır. Veritabanı süresi dolmamış bir günün silinmesine ve 730 günden kısa saklama süresine izin vermez.
 
 ## Ne yapar
 
@@ -74,15 +78,16 @@ PHP 8.3 + MariaDB + rsyslog ile yazıldı. Framework, Composer bağımlılığı
 |---|---|
 | **Kaynaklar** | Syslog gönderen cihazlar: ad, IP, tür (güvenlik duvarı, DHCP, hotspot), yer. Son kayıt zamanı, bugünkü boyut, son 60 günün takvimi. Belirlenen süre (varsayılan 6 saat) kayıt gelmezse e-posta. |
 | **Mühürlü günler** | Her kaynağın her günü: satır sayısı, boyut, SHA-256, önceki zincir, zincir, zaman damgası zamanı ve seri numarası. Kayıt dosyasını ve `.tsr` dosyasını indirme. |
-| **Doğrulama** | Periyodik ve elle başlatılan doğrulama; dosya yok, dosya değişmiş, zincir kopuk, damga dosyası değişmiş, damga doğrulanamadı bulguları. Değiştirilemez sonuç geçmişi. |
-| **Dışa aktarım** | Talep eden makam, yazı sayısı ve tarihiyle kayıt paketi. IP adresi tam sınırla, MAC adresi ayraçtan bağımsız aranır. Paket: eşleşen satırlar, mühürlü gün dosyaları, zaman damgaları, kök sertifika, `SHA256SUMS`, doğrulama adımları. |
+| **Doğrulama** | Periyodik ve elle başlatılan doğrulama; dosya yok, dosya değişmiş, zincir kopuk, ara mühürle tutmuyor, ara mühür kaydı bozuk, damga dosyası değişmiş, damga doğrulanamadı bulguları. Değiştirilemez sonuç geçmişi. |
+| **Dışa aktarım** | Talep eden makam, yazı sayısı ve tarihiyle kayıt paketi. IP adresi tam sınırla, MAC adresi ayraçtan bağımsız aranır. Paket: eşleşen satırlar, mühürlü gün dosyaları, zaman damgaları, gün içindeki ara mühürler, kök sertifika, `SHA256SUMS`, doğrulama adımları. |
 | **Rehber** | pfSense / OPNsense, MikroTik, FortiGate, Linux ve Windows DHCP (NXLog) için syslog ayarları, sunucunun kendi adresi ve portuyla. |
 | **Yönetim** | Roller (yönetici, operatör, izleyici), TOTP ile iki adımlı doğrulama, değiştirilemez denetim izi, zamanlayıcı geçmişi, e-posta ayarı. |
 
 Kurallar veritabanı tetikleyicilerinde uygulanır. Uygulama katmanı atlatılsa da şunlar yapılamaz:
 
 - Zinciri tutmayan ya da bir önceki günü atlayan mühür eklemek
-- Mühür, zaman damgası, doğrulama sonucu, saklama silme ve dışa aktarım kayıtlarını değiştirmek veya silmek
+- Zinciri tutmayan ara mühür eklemek
+- Mühür, ara mühür, zaman damgası, doğrulama sonucu, saklama silme ve dışa aktarım kayıtlarını değiştirmek veya silmek
 - Saklama süresi dolmamış bir günü silmek, saklama süresini 730 günün altına indirmek
 - Talep eden makam ve yazı sayısı olmadan dışa aktarım kaydı açmak
 - Mühürlü günü olan kaynağı silmek ya da IP adresini değiştirmek
@@ -366,7 +371,7 @@ Dış bir zaman damgası sağlayıcısı tanımlanana kadar kurulum **tamamlanma
 
 | Kip | Ne yapar |
 |---|---|
-| `kamusm` | TÜBİTAK Kamu SM zaman damgası. Standart RFC 3161 isteği, Kamu SM'nin istediği `identity` başlığıyla gönderilir: müşteri numarası, PBKDF2-SHA256 ile paroladan türetilen anahtar ve AES-256-CBC ile şifrelenmiş özet. Kalan bakiye günde bir sorgulanır; 60 günlük kullanımın altına düşünce panel uyarır. |
+| `kamusm` | TÜBİTAK Kamu SM zaman damgası. Standart RFC 3161 isteği, Kamu SM'nin istediği `identity` başlığıyla gönderilir: müşteri numarası, PBKDF2-SHA256 ile paroladan türetilen anahtar ve AES-256-CBC ile şifrelenmiş özet. Kalan bakiye günde bir sorgulanır; 60 günlük kullanımın altına düşünce panel uyarır. Günlük kullanım: kaynak başına 1 damga, ara mühür açıksa (60 dakika) ayrıca 24 damga. |
 | `rfc3161` | RFC 3161 destekleyen başka bir sağlayıcı. Standart HTTP isteği (`application/timestamp-query`), gerekirse HTTP Basic ile kimlik doğrulama. |
 | `local` | Kurulumda üretilen kurum içi sertifika. Yalnızca deneme ve kurum içi kanıt içindir; 5070 sayılı Kanun anlamında **nitelikli zaman damgası değildir**. Panelde "Kurulum tamamlanmadı". |
 | `off` | Damga alınmaz; mühür ve zincir sürer. Panelde "Kurulum tamamlanmadı". |
@@ -410,6 +415,7 @@ Paketin içeriği:
 OKU-BENI.txt            talep, aralık, süzgeç, her günün özeti ve zinciri, doğrulama adımları
 eslesen-kayitlar.txt    süzgece uyan satırlar (kaynak | satır)
 kayitlar/<ip>/<yıl>/…   mühürlü gün dosyaları (.log.gz) ve zaman damgaları (.tsr), olduğu gibi
+ara-muhurler/…          bu günlerin gün içindeki ara mühürleri (.txt) ve damgaları (.tsr)
 tsa-kok.crt             zaman damgası kök sertifikası
 SHA256SUMS              paketteki her dosyanın özeti
 ```
@@ -420,7 +426,13 @@ Alıcı paketi Damga olmadan doğrulayabilir:
 sha256sum -c SHA256SUMS
 openssl ts -verify -data kayitlar/10.10.0.1/2026/2026-12-02-1.log.gz \
                -in   kayitlar/10.10.0.1/2026/2026-12-02-1.tsr -CAfile tsa-kok.crt
+# ara mühür: damgası ve o saate kadarki içeriğin özeti
+openssl ts -verify -data ara-muhurler/20261202-140003-a1b2.txt \
+               -in   ara-muhurler/20261202-140003-a1b2.tsr -CAfile tsa-kok.crt
+zcat kayitlar/10.10.0.1/2026/2026-12-02-1.log.gz | head -c 482113 | sha256sum
 ```
+
+Son komutun çıktısı, ara mühür dosyasında o günün satırındaki özetle (`10.10.0.1|2026-12-02|1|482113|<özet>`) aynı olmalıdır. Ara mühür dosyası aynı saatteki diğer cihazların dosya özetlerini de içerir (kayıt içeriği değil, yalnızca özet).
 
 Her dışa aktarım ve her indirme kaydedilir. Dışa aktarım kayıtları değiştirilemez ve silinemez. Paketler kişisel veri içerir; yalnızca yazılı talep üzerine hazırlayın.
 
@@ -487,7 +499,7 @@ SQL
 DAMGA_TEST_DB_HOST=localhost DAMGA_CONFIG=tests/config.test.php php tests/run.php
 ```
 
-82 entegrasyon testi gerçek bir MariaDB'ye ve `openssl` komutuna karşı çalışır: mühür ve zincir, tetikleyiciler, yerel zaman damgası, Kamu SM kimlik başlığının `openssl` ile çapraz doğrulanması ve sahte bir Kamu SM sunucusuyla uçtan uca damga, değiştirilen / silinen dosyanın doğrulamada bulunması, saklama, dışa aktarım paketinin bağımsız doğrulanması, IP ve MAC süzgeçleri, uyarılar, sayfalar ve yetkiler. CI ayrıca temiz bir Ubuntu 24.04 üzerinde `install.sh`'yi demo verisiyle çalıştırır, syslog ile kayıt gönderip spool'a düştüğünü ve arşiv izinlerini denetler.
+93 entegrasyon testi gerçek bir MariaDB'ye ve `openssl` komutuna karşı çalışır: mühür ve zincir, tetikleyiciler, yerel zaman damgası, ara mühür (açık dosyada ve mühürlü günde değişikliğin bulunması, paketteki ara mühürün bağımsız doğrulanması), Kamu SM kimlik başlığının `openssl` ile çapraz doğrulanması ve sahte bir Kamu SM sunucusuyla uçtan uca damga, değiştirilen / silinen dosyanın doğrulamada bulunması, saklama, dışa aktarım paketinin bağımsız doğrulanması, IP ve MAC süzgeçleri, uyarılar, sayfalar ve yetkiler. CI ayrıca temiz bir Ubuntu 24.04 üzerinde `install.sh`'yi demo verisiyle çalıştırır, syslog ile kayıt gönderip spool'a düştüğünü ve arşiv izinlerini denetler.
 
 ## Güvenlik
 
@@ -499,16 +511,13 @@ DAMGA_TEST_DB_HOST=localhost DAMGA_CONFIG=tests/config.test.php php tests/run.ph
 
 ## Sınırlar
 
+- Ara mühür aralığı içinde (varsayılan 60 dakika) sunucuya erişimi olan biri açık dosyadaki son kayıtları değiştirebilir; daha kısa aralık daha çok zaman damgası harcar. En sıkı yöntem kaydı cihazda (gateway) imzalamaktır.
 - Damga kaydın alındıktan sonra değişmediğini gösterir; cihazın gönderdiği kaydın doğru ve eksiksiz olduğunu gösteremez. UDP'de ağda kaybolan kayıt fark edilmez; mümkünse TCP kullanın.
 - Yerel zaman damgası nitelikli değildir; nitelikli damga için Kamu SM ya da RFC 3161 destekleyen başka bir sağlayıcı tanımlanmalıdır.
 - Kamu SM desteği gerçek bir hesapla henüz denenmedi (bkz. [Zaman damgası](#zaman-damgası)).
 - Kayıt içeriği ayrıştırılmaz; süzgeç metin araması yapar. "Bu IP o saatte hangi MAC'teydi" sorusunun cevabı DHCP satırlarından okunur.
 - Tek sunucu. Yüksek erişilebilirlik ve birden fazla toplayıcı yok.
 - Arşiv yedeği kurulumla gelmez; ayrı bir ortama kopyalamanız gerekir.
-
-## Yol haritası
-
-- **Saatlik ara mühür.** Bugün bir günün kaydı gün kapanınca mühürleniyor; kayıt o zamana kadar sunucuda mühürsüz duruyor. Açık günün dosyası saatlik parçalar hâlinde mühürlenip damgalanacak, böylece kaydın değiştirilebileceği süre en fazla bir saat olacak.
 
 ## Lisans
 

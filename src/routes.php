@@ -42,6 +42,11 @@ $orgFromPost = static function (): array {
         }
         $vals[$k] = $v;
     }
+    $cp = post('checkpoint_minutes');
+    if (!ctype_digit($cp) || ((int) $cp !== 0 && ((int) $cp < 10 || (int) $cp > 1440))) {
+        throw new \DomainException('Ara mühür aralığı 0 (kapalı) ya da 10–1440 dakika olmalı.');
+    }
+    $vals['checkpoint_minutes'] = (string) (int) $cp;
     $vals['require_2fa'] = post('require_2fa') === '1' ? '1' : '0';
     return $vals;
 };

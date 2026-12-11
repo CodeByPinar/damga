@@ -66,6 +66,9 @@ jobs:
           sudo -u damga test -r "$f"
           ! sudo -u damga test -w "$f"
           ! sudo -u damga test -r /etc/damga/tsa/tsa.key
+          # Damga dosyaları (.tsr) da web kullanıcısınca okunur (indirme, dışa aktarım).
+          t="$(sudo find /var/lib/damga/archive -name '*.tsr' | head -1)"
+          sudo -u damga test -r "$t"
           # Syslog: gönderilen kayıt spool'a düşer.
           logger -n 127.0.0.1 -P 514 -d "damga-ci-deneme"
           sleep 2
@@ -73,5 +76,9 @@ jobs:
           sudo systemctl start damga-run.service
           sudo systemctl list-timers 'damga-*' --no-pager
           test "$(sudo mariadb -N -B -e "SELECT COUNT(*) FROM damga.sources WHERE host = '127.0.0.1'")" = 1
+          # Ara mühür: açık gün dosyası (127.0.0.1) mühürlendi ve damgalandı.
+          test "$(sudo mariadb -N -B -e 'SELECT COUNT(*) FROM damga.checkpoints c JOIN damga.checkpoint_stamps s ON s.checkpoint_id = c.id')" -ge 1
+          c="$(sudo find /var/lib/damga/archive/checkpoints -name '*.tsr' | head -1)"
+          sudo -u damga test -r "$c"
           sudo systemctl start damga-backup.service
           sudo sh -c 'ls /var/backups/damga/*/SHA256SUMS'

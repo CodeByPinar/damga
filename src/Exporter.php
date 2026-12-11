@@ -10,6 +10,7 @@ namespace Damga;
  *   eslesen-kayitlar.txt  süzgece uyan satırlar (süzgeç yoksa yok)
  *   kayitlar/…            mühürlü günlük dosyalar (.log.gz) ve damgaları (.tsr)
  *   SHA256SUMS            pakettki her dosyanın özeti
+ *   ara-muhurler/…txt,.tsr  günlerin gün içindeki ara mühürleri ve damgaları
  *   tsa-kok.crt           damgaları doğrulamak için kök sertifika (varsa)
  *
  * Mühürlü dosyalar olduğu gibi konur; alıcı özeti ve damgayı kendisi doğrulayabilir.
@@ -64,6 +65,7 @@ final class Exporter
         }
         $sums = [];
         $list = [];
+        $cpModes = [];
         $matched = 0;
         $re = $filter !== null ? self::pattern($filter) : null;
         $hits = $re ? fopen('php://temp', 'w+') : null;
@@ -91,6 +93,23 @@ final class Exporter
             } else {
                 $matched += (int) $s['line_count'];
             }
+            $s['checkpoints'] = Db::all('SELECT c.id, c.taken_at, c.file_path, i.bytes, i.sha256, cs.token_path, cs.mode
+                                           FROM checkpoint_items i JOIN checkpoints c ON c.id = i.checkpoint_id
+                                           LEFT JOIN checkpoint_stamps cs ON cs.checkpoint_id = c.id
+                                          WHERE i.source_id = ? AND i.day = ? AND i.part = ? ORDER BY i.bytes',
+                [$s['source_id'], $s['day'], $s['part']]);
+            foreach ($s['checkpoints'] as $c) {
+                foreach (array_filter([$c['file_path'], $c['token_path']]) as $rel) {
+                    $zn = 'ara-muhurler/' . basename($rel);
+                    if (!isset($sums[$zn]) && is_file($f = Store::archivePath($rel))) {
+                        $zip->addFile($f, $zn);
+                        $sums[$zn] = hash_file('sha256', $f);
+                    }
+                }
+                if ($c['mode']) {
+                    $cpModes[$c['mode']] = true;
+                }
+            }
             $list[] = $s;
         }
         if ($hits) {
@@ -102,7 +121,7 @@ final class Exporter
         }
         // Paketteki damgaları doğrulamak için gereken kök sertifikalar (tek dosyada).
         $bundle = '';
-        foreach (array_unique(array_filter(array_column($list, 'mode'))) as $m) {
+        foreach (array_unique(array_merge(array_filter(array_column($list, 'mode')), array_keys($cpModes))) as $m) {
             $c = $m === 'local' ? (string) Config::get('tsa.ca_public', '/etc/damga/tsa-ca.crt') : Tsa::caFile($m);
             if ($c !== '' && is_readable($c)) {
                 $bundle .= rtrim((string) file_get_contents($c)) . "\n";
@@ -228,6 +247,9 @@ final class Exporter
             $lines[] = "    sha256  : {$s['sha256']}";
             $lines[] = "    zincir  : {$s['chain']}";
             $lines[] = '    damga   : ' . ($s['token_path'] ? fmt_date($s['gen_time'], true) . " · seri {$s['serial']} · kayitlar/{$s['token_path']}" : 'yok');
+            foreach ($s['checkpoints'] ?? [] as $c) {
+                $lines[] = '    ara mühür: ' . fmt_date($c['taken_at'], true) . " · ilk {$c['bytes']} bayt · {$c['sha256']} · ara-muhurler/" . basename($c['file_path']);
+            }
         }
         $lines[] = '';
         $lines[] = 'DOĞRULAMA (Linux, OpenSSL 3)';
@@ -237,7 +259,13 @@ final class Exporter
         $lines[] = $hasCa
             ? '     openssl ts -verify -data kayitlar/<dosya>.log.gz -in kayitlar/<dosya>.tsr -CAfile tsa-kok.crt'
             : '     openssl ts -verify -data kayitlar/<dosya>.log.gz -in kayitlar/<dosya>.tsr -CAfile <zaman damgası sağlayıcısının kök sertifikası>';
-        $lines[] = '3. Kayıtları okumak:';
+        $lines[] = '3. Ara mühürler (gün içinde, gün kapanmadan alınan özetler):';
+        $lines[] = '     openssl ts -verify -data ara-muhurler/<ara mühür>.txt -in ara-muhurler/<ara mühür>.tsr -CAfile tsa-kok.crt';
+        $lines[] = '     zcat kayitlar/<dosya>.log.gz | head -c <bayt> | sha256sum';
+        $lines[] = '   İkinci komutun çıktısı, ara mühür dosyasındaki o günün satırındaki özetle aynı olmalıdır. Böylece';
+        $lines[] = '   kaydın o saate kadarki kısmının, ara mühürün zaman damgasındaki anda var olduğu ve sonradan';
+        $lines[] = '   değişmediği gösterilir. Ara mühür dosyası aynı saatteki diğer cihazların özetlerini de içerir.';
+        $lines[] = '4. Kayıtları okumak:';
         $lines[] = '     zcat kayitlar/<dosya>.log.gz | less';
         $lines[] = '';
         $lines[] = 'Zaman damgası: ' . Tsa::label() . '.';

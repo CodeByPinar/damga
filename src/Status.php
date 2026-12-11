@@ -6,10 +6,32 @@ namespace Damga;
 /** Panel özeti: kontrol listesi ve sayılar. */
 final class Status
 {
+    /** Saatlik ara mühür. */
+    public static function checkpoint(): array
+    {
+        $min = Checkpoint::minutes();
+        if ($min === 0) {
+            return ['warn', 'Ara mühür kapalı', 'Gün dosyaları yalnızca gün kapanınca mühürleniyor. Ayarlar → Süreler bölümünden açın.', '/settings'];
+        }
+        $last = Db::one('SELECT c.taken_at, s.id AS stamped FROM checkpoints c LEFT JOIN checkpoint_stamps s ON s.checkpoint_id = c.id ORDER BY c.id DESC LIMIT 1');
+        $waiting = (int) Db::value('SELECT COUNT(*) FROM checkpoints c LEFT JOIN checkpoint_stamps s ON s.checkpoint_id = c.id
+                                     WHERE s.id IS NULL AND c.taken_at < NOW() - INTERVAL 15 MINUTE');
+        $todayBytes = (int) Db::value('SELECT COALESCE(SUM(today_bytes), 0) FROM sources WHERE is_active = 1');
+        $every = $min % 60 === 0 ? ($min / 60) . ' saatte bir' : "$min dakikada bir";
+        return match (true) {
+            $todayBytes > 0 && (!$last || strtotime((string) $last['taken_at']) < time() - ($min * 2 + 15) * 60)
+                => ['warn', 'Ara mühür gecikti', $last ? 'Son ara mühür ' . ago($last['taken_at']) . '.' : 'Henüz ara mühür alınmadı.', '/settings#zamanlayici'],
+            $waiting > 0 && Tsa::mode() !== 'off'
+                => ['warn', "$waiting ara mühür damga bekliyor", 'Bir sonraki çalışmada yeniden denenecek.', '/settings#zamanlayici'],
+            default => ['ok', "Ara mühür $every", $last ? 'Son ara mühür ' . ago($last['taken_at']) . '.' : 'Açık gün dosyası oluşunca başlar.', '/settings'],
+        };
+    }
+
     /** Zaman damgası sağlayıcısı: dış sağlayıcı yoksa kurulum tamamlanmamış sayılır. */
     public static function tsa(): array
     {
-        $per = max(1, (int) Db::value('SELECT COUNT(*) FROM sources WHERE is_active = 1'));
+        $per = max(1, (int) Db::value('SELECT COUNT(*) FROM sources WHERE is_active = 1'))
+             + (Checkpoint::minutes() ? (int) ceil(1440 / Checkpoint::minutes()) : 0);
         $credits = setting('tsa_credits');
         return match (true) {
             Tsa::mode() === 'off'   => ['crit', 'Kurulum tamamlanmadı: zaman damgası kapalı', 'Kamu SM ya da RFC 3161 destekleyen bir zaman damgası sağlayıcısı tanımlayın.', '/settings#tsa'],
@@ -58,6 +80,7 @@ final class Status
         };
 
         $c['tsa'] = self::tsa();
+        $c['checkpoint'] = self::checkpoint();
 
         $v = Verifier::last();
         $days = max(1, (int) setting('verify_days', '7'));

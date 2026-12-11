@@ -25,8 +25,9 @@ $mode = Tsa::mode();
       <label>Saklama süresi (gün, en az 730) <input type="number" name="retention_days" min="730" max="3650" value="<?= e(setting('retention_days', '730')) ?>" required></label>
       <label>Sessizlik uyarısı (saat) <input type="number" name="silent_hours" min="1" max="168" value="<?= e(setting('silent_hours', '6')) ?>" required></label>
       <label>Doğrulama aralığı (gün) <input type="number" name="verify_days" min="1" max="31" value="<?= e(setting('verify_days', '7')) ?>" required></label>
+      <label>Ara mühür aralığı (dakika, 0 = kapalı) <input type="number" name="checkpoint_minutes" min="0" max="1440" value="<?= e(setting('checkpoint_minutes', '60')) ?>" required></label>
     </div>
-    <p class="muted small">Saklama süresi dolan günlerin dosyaları kendiliğinden silinir; mühür kaydı kalır. Varsayılan 2 yıl, İnternet Toplu Kullanım Sağlayıcıları Hakkında Yönetmelik'te öngörülen süredir; kurumunuz için geçerli süreyi hukuk biriminizle teyit edin. Veritabanı 730 günden kısa süreyi kabul etmez. Etkin bir kaynaktan sessizlik süresi boyunca log gelmezse ekibe e-posta gider.</p>
+    <p class="muted small">Saklama süresi dolan günlerin dosyaları kendiliğinden silinir; mühür kaydı kalır. Varsayılan 2 yıl, İnternet Toplu Kullanım Sağlayıcıları Hakkında Yönetmelik'te öngörülen süredir; kurumunuz için geçerli süreyi hukuk biriminizle teyit edin. Veritabanı 730 günden kısa süreyi kabul etmez. Etkin bir kaynaktan sessizlik süresi boyunca log gelmezse ekibe e-posta gider. Ara mühür, açık gün dosyalarının o ana kadarki içeriğini bu aralıkla mühürleyip damgalar; kaydın fark edilmeden değiştirilebileceği süre bu aralıkla sınırlı kalır. Her ara mühür bir zaman damgası harcar (60 dakikada günde 24).</p>
   </section>
 
   <section class="card stack">
@@ -62,7 +63,7 @@ $mode = Tsa::mode();
 
 <section class="card stack" id="zamanlayici">
   <div class="section-head"><h2>Zamanlayıcı</h2><span class="muted small">10 dakikada bir · <code>damga-run.timer</code></span></div>
-  <p class="muted small">Her çalışmada: kaynakları tarar, kapanan günleri mühürler, zaman damgası alır, saklama süresi dolanları siler, sırası gelen doğrulamayı yapar ve uyarıları gönderir. Bir dosya, son yazmadan <?= Sealer::SETTLE_SECONDS / 60 ?> dakika geçince kapanmış sayılır.</p>
+  <p class="muted small">Her çalışmada: kaynakları tarar, kapanan günleri mühürler, sırası gelince açık günlere ara mühür atar, zaman damgası alır, saklama süresi dolanları siler, sırası gelen doğrulamayı yapar ve uyarıları gönderir. Bir dosya, son yazmadan <?= Sealer::SETTLE_SECONDS / 60 ?> dakika geçince kapanmış sayılır.</p>
   <?php if (!$jobs): ?><p class="penalty">Zamanlayıcı hiç çalışmadı. Sunucuda: <code>sudo systemctl enable --now damga-run.timer</code></p>
   <?php else: ?>
   <div class="table-wrap">

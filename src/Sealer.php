@@ -8,8 +8,9 @@ namespace Damga;
  *
  *   1. scan()   spool'daki kaynakları tanır, son log zamanını günceller.
  *   2. seal()   kapanmış günleri sıkıştırır, özetler, zincire ekler.
- *   3. stamp()  damgası olmayan mühürler için zaman damgası alır.
- *   4. purge()  saklama süresi dolan dosyaları siler (kaydı kalır).
+ *   3. Checkpoint::take()  açık gün dosyaları için saatlik ara mühür.
+ *   4. stamp()  damgası olmayan mühürler ve ara mühürler için zaman damgası alır.
+ *   5. purge()  saklama süresi dolan dosyaları siler (kaydı kalır).
  */
 final class Sealer
 {
@@ -92,8 +93,12 @@ final class Sealer
                     continue;
                 }
                 try {
-                    self::sealFile($host, $day, $f);
+                    $id = self::sealFile($host, $day, $f);
                     $n++;
+                    $s = Db::one('SELECT * FROM seals WHERE id = ?', [$id]);
+                    foreach (Checkpoint::verifySeal($s, Store::archivePath($s['file_path'])) as $b) {
+                        $errors[] = "$host $day: mühürlenen dosya ara mühürle tutmuyor ($b)";
+                    }
                 } catch (\Throwable $e) {
                     $errors[] = "$host $day: " . $e->getMessage();
                 }
@@ -260,7 +265,7 @@ final class Sealer
         }
         $jid = Db::insert('INSERT INTO job_runs (started_at) VALUES (NOW())');
         $errors = [];
-        $r = ['new_sources' => 0, 'sealed' => 0, 'stamped' => 0, 'purged' => 0, 'verified' => 0];
+        $r = ['new_sources' => 0, 'sealed' => 0, 'checkpoint' => 0, 'stamped' => 0, 'purged' => 0, 'verified' => 0];
         $step = static function (string $name, callable $fn) use (&$errors) {
             try {
                 return $fn();
@@ -271,7 +276,9 @@ final class Sealer
         };
         $r['new_sources'] = $step('tarama', static fn () => self::scan());
         $r['sealed'] = $step('mühür', static function () use (&$errors) { return self::seal(null, self::SETTLE_SECONDS, $errors); });
+        $r['checkpoint'] = $step('ara mühür', static function () use (&$errors) { return Checkpoint::take(false, $errors) ? 1 : 0; });
         $r['stamped'] = $step('damga', static function () use (&$errors) { return self::stamp(500, $errors); });
+        $step('ara mühür damgası', static function () use (&$errors) { return Checkpoint::stamp(200, $errors); });
         $step('bakiye', static fn () => self::credits());
         $r['purged'] = $step('saklama', static function () use (&$errors) { return self::purge(null, $errors); });
         $r['verified'] = $step('doğrulama', static fn () => Verifier::runDue());

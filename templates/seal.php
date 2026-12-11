@@ -62,3 +62,14 @@ $label = static fn (?array $x): string => $x ? fmt_date($x['day']) . ($x['part']
     <?php endif; ?>
   </section>
 </div>
+
+<section class="card">
+  <h2>Ara mühürler</h2>
+  <?php if ($cp['n']): ?>
+    <p>Bu dosya gün içinde <strong><?= (int) $cp['n'] ?></strong> kez ara mühürlendi: ilki <?= e(fmt_date((string) $cp['first'], true)) ?>, sonuncusu <?= e(fmt_date((string) $cp['last'], true)) ?> (ilk <?= e(fmt_bytes($cp['bytes'])) ?>).
+    <?= $findings && in_array('checkpoint', array_column($findings, 'problem'), true) ? '' : 'Mühürlü dosya bu ara mühürlerdeki özetlerle başlıyor.' ?></p>
+    <p class="muted small">Ara mühür, açık gün dosyasının o ana kadarki içeriğinin özetidir ve zaman damgası alır. Kaydın fark edilmeden değiştirilebileceği süreyi ara mühür aralığıyla sınırlar.</p>
+  <?php else: ?>
+    <p class="muted">Bu gün için ara mühür yok<?= Damga\Checkpoint::minutes() ? '' : ' (ara mühür kapalı)' ?>. Gün yalnızca kapanınca mühürlendi.</p>
+  <?php endif; ?>
+</section>

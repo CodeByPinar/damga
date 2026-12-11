@@ -130,6 +130,7 @@ return [
             'next'     => Db::one('SELECT id, day, part FROM seals WHERE source_id = ? AND id > ? ORDER BY id LIMIT 1', [$s['source_id'], $s['id']]),
             'findings' => Db::all('SELECT f.*, r.finished_at FROM verify_failures f JOIN verify_runs r ON r.id = f.run_id WHERE f.seal_id = ? ORDER BY f.id DESC LIMIT 20', [$s['id']]),
             'stampErr' => Db::all('SELECT * FROM stamp_failures WHERE seal_id = ? ORDER BY id DESC LIMIT 5', [$s['id']]),
+            'cp'       => \Damga\Checkpoint::forSeal($s),
         ]);
     }],
 
@@ -175,8 +176,9 @@ return [
         return View::render('verify_run', [
             'title' => 'Doğrulama #' . $r['id'],
             'r'     => $r,
-            'fails' => Db::all('SELECT f.*, s.day, s.part, s.file_path, src.name AS source_name, src.host FROM verify_failures f
-                                  JOIN seals s ON s.id = f.seal_id JOIN sources src ON src.id = s.source_id WHERE f.run_id = ? ORDER BY f.id', [$r['id']]),
+            'fails' => Db::all('SELECT f.*, s.day, s.part, s.file_path, src.name AS source_name, src.host, c.taken_at AS cp_taken
+                                  FROM verify_failures f LEFT JOIN seals s ON s.id = f.seal_id LEFT JOIN sources src ON src.id = s.source_id
+                                  LEFT JOIN checkpoints c ON c.id = f.checkpoint_id WHERE f.run_id = ? ORDER BY f.id', [$r['id']]),
         ]);
     }],
 

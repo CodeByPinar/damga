@@ -12,6 +12,7 @@ declare(strict_types=1);
 require __DIR__ . '/../src/bootstrap.php';
 
 use Damga\Auth;
+use Damga\Checkpoint;
 use Damga\Config;
 use Damga\Db;
 use Damga\Exporter;
@@ -312,6 +313,53 @@ test('tanımsız müşteri numarasında sunucunun mesajı görünür', function 
 // Yerel kipe dönülür; Kamu SM damgaları kendi kökleriyle (ca_file) doğrulanmaya devam eder.
 Config::set('tsa', ['mode' => 'local', 'dir' => "$root/tsa", 'ca_public' => "$root/tsa/ca.crt", 'ca_file' => "$root/tsa/ca.crt"]);
 
+echo "\nAra mühür\n";
+test('ara mühür kapalıyken alınmaz, panel uyarır', function () {
+    Db::exec("REPLACE INTO settings (k, v) VALUES ('checkpoint_minutes', '0')");
+    settings_reset();
+    ok(Checkpoint::take() === null && Status::checks()['checkpoint'][0] === 'warn');
+    Db::exec("REPLACE INTO settings (k, v) VALUES ('checkpoint_minutes', '60')");
+    settings_reset();
+});
+$cpFile = $put('10.0.0.2', $day(6), ['06:00 ilk satır', '06:01 ikinci satır']);
+$cp1 = Checkpoint::take(true);
+test('açık gün dosyasının o ana kadarki özeti ara mühüre yazılır', function () use ($cp1, $cpFile, $day) {
+    $c = Db::one('SELECT * FROM checkpoints WHERE id = ?', [$cp1]);
+    $txt = (string) file_get_contents(Store::archivePath($c['file_path']));
+    ok(hash('sha256', $txt) === $c['sha256'] && $c['chain'] === Checkpoint::chain($c['prev_chain'], $c['sha256']));
+    $line = '10.0.0.2|' . $day(6) . '|1|' . filesize($cpFile) . '|' . hash_file('sha256', $cpFile);
+    ok(str_contains($txt, "\n$line\n") && str_starts_with($txt, "Damga ara mühür v1\n"), $txt);
+});
+test('ara mühür kaydı değiştirilemez ve silinemez', function () use ($cp1) {
+    throws(fn () => Db::exec("UPDATE checkpoints SET sha256 = REPEAT('0', 64) WHERE id = ?", [$cp1]), 'değiştirilemez');
+    throws(fn () => Db::exec('DELETE FROM checkpoint_items WHERE checkpoint_id = ?', [$cp1]), 'silinemez');
+    throws(fn () => Db::insert("INSERT INTO checkpoints (taken_at, file_path, sha256, prev_chain, chain) VALUES (NOW(), 'x', REPEAT('a', 64), REPEAT('0', 64), REPEAT('b', 64))"), 'kopuk');
+});
+$put('10.0.0.2', $day(6), ['07:00 üçüncü satır']);
+$cpErr = [];
+$cp2 = Checkpoint::take(true, $cpErr);
+test('dosya büyüyünce yeni ara mühür önceki özetlerle tutar', function () use ($cp2, $cpErr, $cpFile, $day) {
+    ok($cp2 !== null && !$cpErr, implode(';', $cpErr));
+    ok((int) Db::value('SELECT bytes FROM checkpoint_items WHERE checkpoint_id = ? AND day = ?', [$cp2, $day(6)]) === filesize($cpFile));
+});
+test('gün mühürlenince dosyanın ara mühürlerle başladığı doğrulanır', function () use ($day) {
+    $errs = [];
+    Sealer::seal(null, 0, $errs);
+    $s = Db::one("SELECT s.* FROM seals s JOIN sources src ON src.id = s.source_id WHERE src.host = '10.0.0.2' AND s.day = ?", [$day(6)]);
+    ok($s !== null && !$errs, implode(';', $errs));
+    ok(Checkpoint::verifySeal($s, Store::archivePath($s['file_path'])) === [] && Checkpoint::forSeal($s)['n'] === 2);
+});
+test('ara mühürler zaman damgası alır ve doğrulanır', function () use ($cp2) {
+    $errs = [];
+    ok(Checkpoint::stamp(200, $errs) >= 2 && !$errs, implode(';', $errs));
+    Sealer::stamp();
+    $t = Db::one('SELECT s.*, c.sha256 FROM checkpoint_stamps s JOIN checkpoints c ON c.id = s.checkpoint_id WHERE c.id = ?', [$cp2]);
+    Tsa::verify($t['sha256'], Store::archivePath($t['token_path']), $t['mode']);
+    ok(Checkpoint::verifyAll() === []);
+    ok(Status::checks()['checkpoint'][0] === 'ok');
+});
+test('değişiklik yoksa aralık dolmadan yeni ara mühür alınmaz', fn () => ok(Checkpoint::take() === null));
+
 echo "\nDoğrulama\n";
 test('sağlam arşivde bulgu yok', function () {
     $id = Verifier::queue(null);
@@ -424,6 +472,24 @@ test('MAC süzgeci ayraçtan bağımsız', function () use ($ex, $op) {
     $p = Exporter::preview(Db::one('SELECT * FROM exports WHERE code = ?', [$c]));
     ok(count($p) >= 2 && (bool) array_filter($p, static fn ($l) => str_contains($l, '02:11:22:33:44:55')));
 });
+test('pakette ara mühürler var ve bağımsız doğrulanır', function () use ($ex, $op, $dh, $day, $root) {
+    $c = Exporter::create($ex(['date_from' => $day(6), 'date_to' => $day(6), 'sources' => [$dh], 'filter_text' => '']), $op['id']);
+    $z = new ZipArchive();
+    $z->open(Store::exportPath(Db::value('SELECT file_path FROM exports WHERE code = ?', [$c])));
+    $d = "$root/cikis-ara";
+    $z->extractTo($d);
+    $z->close();
+    $txts = glob("$d/ara-muhurler/*.txt") ?: [];
+    ok(count($txts) === 2 && count(glob("$d/ara-muhurler/*.tsr") ?: []) === 2, 'ara mühür dosyası sayısı');
+    ok(str_contains((string) file_get_contents("$d/OKU-BENI.txt"), 'head -c'));
+    $gz = glob("$d/kayitlar/10.0.0.2/*/*.log.gz")[0];
+    $raw = (string) gzdecode((string) file_get_contents($gz));
+    foreach ($txts as $t) {
+        Tsa::run(['openssl', 'ts', '-verify', '-data', $t, '-in', preg_replace('/\.txt$/', '.tsr', $t), '-CAfile', "$d/tsa-kok.crt"]);
+        ok((bool) preg_match('/^10\.0\.0\.2\|' . preg_quote($day(6)) . '\|1\|(\d+)\|([0-9a-f]{64})$/m', (string) file_get_contents($t), $m));
+        ok(hash('sha256', substr($raw, 0, (int) $m[1])) === $m[2], 'önek özeti tutmuyor');
+    }
+});
 test('süzgeçsiz pakette satır sayısı mühürlerin toplamı', function () use ($ex, $op, $fw, $day) {
     $c = Exporter::create($ex(['filter_text' => '', 'sources' => [$fw]]), $op['id']);
     $e = Db::one('SELECT * FROM exports WHERE code = ?', [$c]);
@@ -471,6 +537,31 @@ test('takvim: mühürlü, kayıt yok ve bugün', function () use ($fw, $dh, $day
     ok($c[$day(3)] === 'sealed' && $c[$day(0)] === 'today' && $c[$day(4)] === 'none', json_encode($c));
 });
 
+echo "\nAra mühürden sonra değiştirilen kayıt\n";
+test('açık dosya ara mühürden sonra değiştirilirse sonraki ara mühürde fark edilir', function () use ($put, $day) {
+    $f = $put('10.0.0.2', $day(8), ['08:00 gerçek satır', '08:05 ikinci satır']);
+    Checkpoint::take(true);
+    file_put_contents($f, "08:00 DEĞİŞTİRİLMİŞ satır\n08:05 ikinci satır\n");
+    touch($f, strtotime($day(8)) + 86000);
+    $errs = [];
+    Checkpoint::take(true, $errs);
+    ok(str_contains(implode(';', $errs), 'ara mühürden sonra değişmiş'), implode(';', $errs));
+    $errs = [];
+    Sealer::seal(null, 0, $errs);
+    ok(str_contains(implode(';', $errs), 'ara mühürle tutmuyor'), implode(';', $errs));
+});
+test('doğrulama ara mühürle tutmayan günü ve bozulan ara mühür dosyasını bulur', function () use ($day) {
+    $c = Db::one('SELECT * FROM checkpoints ORDER BY id LIMIT 1');
+    $p = Store::archivePath($c['file_path']);
+    chmod($p, 0640);
+    file_put_contents($p, "\nekleme", FILE_APPEND);
+    $id = Verifier::queue(null);
+    Verifier::run($id);
+    $probs = Db::all('SELECT problem FROM verify_failures WHERE run_id = ?', [$id]);
+    $kinds = array_column($probs, 'problem');
+    ok(in_array('checkpoint', $kinds, true) && in_array('cp', $kinds, true), implode(',', $kinds));
+});
+
 echo "\nSayfalar\n";
 $routes = require __DIR__ . '/../src/routes.php';
 foreach (glob(__DIR__ . '/../src/routes/*.php') as $file) {
@@ -487,7 +578,8 @@ $get = static function (string $path) use ($routes): string {
 Auth::actAs($admin);
 $vr = (int) Db::value('SELECT MAX(id) FROM verify_runs');
 $vrFail = (int) Db::value('SELECT MIN(run_id) FROM verify_failures');
-$pages = ['/', '/sources', '/sources/new', "/sources/$fw", "/sources/$fw/edit", '/seals', "/seals?source=$fw", '/seals?stamp=missing',
+$cpSeal = (int) Db::value('SELECT MIN(s.id) FROM seals s JOIN checkpoint_items i ON i.source_id = s.source_id AND i.day = s.day AND i.part = s.part');
+$pages = ["/seals/$cpSeal", '/', '/sources', '/sources/new', "/sources/$fw", "/sources/$fw/edit", '/seals', "/seals?source=$fw", '/seals?stamp=missing',
     '/seals?month=' . substr($today, 0, 7), "/seals/{$s3['id']}", '/verify', "/verify/$vr", "/verify/$vrFail", '/exports', '/exports/new',
     "/exports/$code", '/howto', '/users', '/settings', '/audit', '/me/security'];
 foreach ($pages as $p) {

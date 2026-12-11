@@ -25,8 +25,13 @@ use Damga\Verifier;
     <tbody>
     <?php foreach ($fails as $f): ?>
       <tr class="row-crit">
+        <?php if ($f['seal_id']): ?>
         <td class="nowrap"><a href="/seals/<?= (int) $f['seal_id'] ?>"><?= e(fmt_date($f['day'])) ?></a></td>
         <td><?= e($f['source_name']) ?> <span class="muted small code"><?= e($f['host']) ?></span></td>
+        <?php else: ?>
+        <td class="nowrap"><?= e(fmt_date((string) $f['cp_taken'], true)) ?></td>
+        <td class="muted">Ara mühür #<?= (int) $f['checkpoint_id'] ?></td>
+        <?php endif; ?>
         <td><b><?= e(Verifier::PROBLEMS[$f['problem']]) ?></b></td>
         <td class="small"><?= e($f['detail']) ?></td>
       </tr>
