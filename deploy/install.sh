@@ -18,6 +18,17 @@
 #   --syslog-port N       Syslog portu, UDP ve TCP (varsayılan: 514)
 #   --syslog-from CIDR    Syslog'u yalnızca bu ağdan kabul et (UFW; ör. 10.0.0.0/8)
 #   --demo                Yönetici yerine demo verisini yükle (sunum için)
+#
+# Zaman damgası sağlayıcısı (zorunlu; tanımlanmazsa panelde "Kurulum
+# tamamlanmadı" uyarısı çıkar ve yalnızca deneme amaçlı yerel damga kullanılır):
+#   --kamusm-id NO        Kamu SM müşteri numarası. Parola DAMGA_TSA_PASSWORD
+#                         ortam değişkeninden ya da ekrandan sorularak alınır.
+#   --tsa-url URL         Standart RFC 3161 sağlayıcısının adresi
+#   --tsa-name "AD"       Sağlayıcının adı (raporlarda görünür)
+#   --tsa-user AD         RFC 3161 sağlayıcısı kullanıcı adı (gerekiyorsa;
+#                         parola DAMGA_TSA_PASSWORD'dan ya da ekrandan)
+#   --tsa-ca DOSYA        Sağlayıcının kök (ve ara) sertifikaları, PEM.
+#                         Damgaları doğrulamak için gerekir.
 #   --no-tls              Kendinden imzalı sertifika üretme, yalnızca HTTP
 #   --no-firewall         UFW'ye dokunma
 
@@ -41,6 +52,12 @@ SYSLOG_FROM=""
 DEMO=0
 TLS=1
 FIREWALL=1
+TSA_KIND=""
+KAMUSM_ID=""
+TSA_URL=""
+TSA_NAME=""
+TSA_USER=""
+TSA_CA=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -53,12 +70,21 @@ while [[ $# -gt 0 ]]; do
     --demo)        DEMO=1; shift ;;
     --no-tls)      TLS=0; shift ;;
     --no-firewall) FIREWALL=0; shift ;;
-    -h|--help)     sed -n '2,24p' "$0"; exit 0 ;;
+    --kamusm-id)   TSA_KIND=kamusm; KAMUSM_ID="$2"; shift 2 ;;
+    --tsa-url)     TSA_KIND=rfc3161; TSA_URL="$2"; shift 2 ;;
+    --tsa-name)    TSA_NAME="$2"; shift 2 ;;
+    --tsa-user)    TSA_USER="$2"; shift 2 ;;
+    --tsa-ca)      TSA_CA="$2"; shift 2 ;;
+    -h|--help)     sed -n '2,36p' "$0"; exit 0 ;;
     *) echo "Bilinmeyen seçenek: $1" >&2; exit 2 ;;
   esac
 done
 [[ "$SYSLOG_PORT" =~ ^[0-9]+$ ]] || { echo "Geçersiz port: $SYSLOG_PORT" >&2; exit 2; }
 SCHEME=https; [[ $TLS -eq 0 ]] && SCHEME=http
+[[ -n "$KAMUSM_ID" ]] && TSA_KIND=kamusm   # --tsa-url ile birlikte verilirse Kamu SM adresi olur
+[[ -z "$KAMUSM_ID" || "$KAMUSM_ID" =~ ^[0-9]+$ ]] || { echo "Kamu SM müşteri numarası yalnızca rakam olmalı: $KAMUSM_ID" >&2; exit 2; }
+[[ -z "$TSA_URL" || "$TSA_URL" =~ ^https?:// ]] || { echo "Geçersiz --tsa-url: $TSA_URL" >&2; exit 2; }
+[[ -z "$TSA_CA" || -f "$TSA_CA" ]] || { echo "Kök sertifika dosyası yok: $TSA_CA" >&2; exit 2; }
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 say()  { printf '\n\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -121,6 +147,56 @@ chown -R root:"$SEAL_USER" "$CONF_DIR/tsa"
 chmod 0750 "$CONF_DIR/tsa"
 chmod 0640 "$CONF_DIR/tsa/"*.key
 install -m 0644 "$CONF_DIR/tsa/ca.crt" "$CONF_DIR/tsa-ca.crt"
+
+# --------------------------------------------------------------------- Dış zaman damgası sağlayıcısı
+# tsa-provider.php: kip, adres, ad (web uygulaması da okur).
+# tsa-secret.php  : parola (yalnızca mühürleme kullanıcısı okur).
+php_str() { printf "'%s'" "$(printf '%s' "$1" | sed -e "s/\\\\/\\\\\\\\/g" -e "s/'/\\\\'/g")"; }
+if [[ -n "$TSA_KIND" ]]; then
+  say "Zaman damgası sağlayıcısı"
+  TSA_PASS="${DAMGA_TSA_PASSWORD:-}"
+  if [[ -z "$TSA_PASS" && ( "$TSA_KIND" == kamusm || -n "$TSA_USER" ) && -t 0 ]]; then
+    read -r -s -p "    Zaman damgası parolası: " TSA_PASS; echo
+  fi
+  [[ "$TSA_KIND" == kamusm && -z "$TSA_PASS" ]] && die "Kamu SM parolası gerekli: DAMGA_TSA_PASSWORD ortam değişkeniyle verin."
+  if [[ -n "$TSA_CA" ]]; then
+    openssl x509 -in "$TSA_CA" -noout 2>/dev/null || die "Kök sertifika PEM biçiminde değil: $TSA_CA"
+    # Önceki sağlayıcının kökü silinmez: eski damgalar da doğrulanmaya devam eder.
+    CA_FILE="$CONF_DIR/tsa-provider-ca.crt"
+    touch "$CA_FILE"
+    if ! grep -qF "$(sed -n 2p "$TSA_CA")" "$CA_FILE"; then cat "$TSA_CA" >> "$CA_FILE"; fi
+    chmod 0644 "$CA_FILE"
+  fi
+  CA_LINE=""
+  [[ -f "$CONF_DIR/tsa-provider-ca.crt" ]] && CA_LINE="    'ca_file' => '$CONF_DIR/tsa-provider-ca.crt',"
+  {
+    echo "<?php"
+    echo "// install.sh tarafından üretildi: $(date -Iseconds). Parola tsa-secret.php'de."
+    echo "return ["
+    if [[ "$TSA_KIND" == kamusm ]]; then
+      echo "    'mode' => 'kamusm',"
+      echo "    'customer_id' => '$KAMUSM_ID',"
+      [[ -n "$TSA_URL" ]] && echo "    'url' => $(php_str "$TSA_URL"),"
+    else
+      echo "    'mode' => 'rfc3161',"
+      echo "    'url' => $(php_str "$TSA_URL"),"
+      [[ -n "$TSA_USER" ]] && echo "    'username' => $(php_str "$TSA_USER"),"
+    fi
+    [[ -n "$TSA_NAME" ]] && echo "    'name' => $(php_str "$TSA_NAME"),"
+    [[ -n "$CA_LINE" ]] && echo "$CA_LINE"
+    echo "];"
+  } > "$CONF_DIR/tsa-provider.php.new"
+  php -l "$CONF_DIR/tsa-provider.php.new" >/dev/null || die "tsa-provider.php üretilemedi."
+  install -o root -g "$APP_USER" -m 0640 "$CONF_DIR/tsa-provider.php.new" "$CONF_DIR/tsa-provider.php"
+  rm -f "$CONF_DIR/tsa-provider.php.new"
+  if [[ -n "$TSA_PASS" ]]; then
+    umask 077
+    printf "<?php\nreturn ['password' => %s];\n" "$(php_str "$TSA_PASS")" > "$CONF_DIR/tsa-secret.php"
+    umask 022
+    chown root:"$SEAL_USER" "$CONF_DIR/tsa-secret.php"; chmod 0640 "$CONF_DIR/tsa-secret.php"
+  fi
+  [[ -f "$CONF_DIR/tsa-provider-ca.crt" ]] || warn "Sağlayıcının kök sertifikası verilmedi (--tsa-ca). Damgalar doğrulanamayacağı için alınamaz."
+fi
 
 # --------------------------------------------------------------------- Veritabanı
 say "Veritabanı"
@@ -232,7 +308,20 @@ if [[ "$USER_COUNT" == "0" ]]; then
   fi
 fi
 
+if [[ $HAS_SYSTEMD -eq 1 && -f "$CONF_DIR/tsa-provider.php" ]]; then
+  say "Zaman damgası sağlayıcısı deneniyor"
+  if runuser -u "$SEAL_USER" -- php "$APP_DIR/bin/tsa-test.php"; then :; else
+    warn "Sağlayıcıdan deneme damgası alınamadı. Ayrıntı yukarıda; düzelttikten sonra: sudo -u $SEAL_USER php $APP_DIR/bin/tsa-test.php"
+  fi
+fi
+
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+if [[ ! -f "$CONF_DIR/tsa-provider.php" ]] && ! grep -Eq "'mode' *=> *'(kamusm|rfc3161)'" "$CONF_DIR/config.php"; then
+  printf '\n\033[1;31m[!] KURULUM TAMAMLANMADI: zaman damgası sağlayıcısı tanımlı değil.\033[0m\n' >&2
+  echo "    Şu an yalnızca deneme amaçlı yerel damga kullanılıyor; nitelikli zaman damgası değildir." >&2
+  echo "    Kamu SM için:  sudo DAMGA_TSA_PASSWORD='...' ./deploy/install.sh --kamusm-id NO --tsa-ca kamusm-kok.pem" >&2
+  echo "    Diğer sağlayıcı: sudo ./deploy/install.sh --tsa-url https://... --tsa-name \"Ad\" --tsa-ca kok.pem" >&2
+fi
 say "Kurulum tamam"
 echo "    Adres:   $SCHEME://$DOMAIN/   (ya da $SCHEME://${IP:-sunucu-ip}/)"
 echo "    Syslog:  ${IP:-sunucu-ip} UDP/TCP $SYSLOG_PORT · gelen kayıtlar $DATA_DIR/spool"

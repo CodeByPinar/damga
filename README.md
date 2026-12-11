@@ -6,7 +6,7 @@
 
 Syslog ile toplama · Günlük SHA-256 mühür ve zincir · RFC 3161 zaman damgası · Düzenli doğrulama · Talep üzerine paket
 
-[![CI](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml) ![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.1.0-4338ca) ![PHP](https://img.shields.io/badge/PHP-8.3-777bb4?logo=php&logoColor=white) ![MariaDB](https://img.shields.io/badge/MariaDB-10.11-003545?logo=mariadb&logoColor=white) ![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04_LTS-e95420?logo=ubuntu&logoColor=white) [![Lisans](https://img.shields.io/badge/lisans-MIT-4338ca)](LICENSE)
+[![CI](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml) ![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.2.0-4338ca) ![PHP](https://img.shields.io/badge/PHP-8.3-777bb4?logo=php&logoColor=white) ![MariaDB](https://img.shields.io/badge/MariaDB-10.11-003545?logo=mariadb&logoColor=white) ![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04_LTS-e95420?logo=ubuntu&logoColor=white) [![Lisans](https://img.shields.io/badge/lisans-MIT-4338ca)](LICENSE)
 
 <br>
 
@@ -27,7 +27,7 @@ Damga, güvenlik duvarı, DHCP sunucusu ve hotspot cihazlarının syslog kayıtl
 
 PHP 8.3 + MariaDB + rsyslog ile yazıldı. Framework, Composer bağımlılığı ve CDN yok. Ubuntu Server 24.04 üzerinde tek komutla kurulur.
 
-> **Kullanım kılavuzu:** [Damga-Kullanim-Kilavuzu.pdf](docs/kilavuz/Damga-Kullanim-Kilavuzu.pdf) (29 sayfa, A4). Kavramlar, roller, cihazları bağlama, kaynaklar, mühürlü günler, zaman damgası, doğrulama, kayıt talebini karşılama, paketin bağımsız doğrulanması, saklama, uyarılar, yönetim, önerilen çalışma düzeni ve sık sorulan sorular.
+> **Kullanım kılavuzu:** [Damga-Kullanim-Kilavuzu.pdf](docs/kilavuz/Damga-Kullanim-Kilavuzu.pdf) (30 sayfa, A4). Kavramlar, roller, cihazları bağlama, kaynaklar, mühürlü günler, zaman damgası, doğrulama, kayıt talebini karşılama, paketin bağımsız doğrulanması, saklama, uyarılar, yönetim, önerilen çalışma düzeni ve sık sorulan sorular.
 
 > Damga hukuki görüş yerine geçmez. Saklama süresi, zaman damgasının türü ve kayıtların içeriği için kurumunuzun hukuk birimiyle ve cihaz üreticinizle teyit edin.
 
@@ -190,6 +190,15 @@ Sessiz kaynak kırmızı satırla, tanımlanmamış kaynak "Tanımsız" etiketiy
 </details>
 
 <details>
+<summary>Zaman damgası sağlayıcısı tanımlanmamışken: "Kurulum tamamlanmadı"</summary>
+<br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ayarlar-zaman-damgasi-dark.png">
+  <img src="docs/screenshots/ayarlar-zaman-damgasi-light.png" alt="Ayarlar: zaman damgası sağlayıcısı tanımlı değil, Kamu SM ve RFC 3161 kurulum komutları">
+</picture>
+</details>
+
+<details>
 <summary>Giriş</summary>
 <br>
 <picture>
@@ -241,9 +250,13 @@ Gerçek kullanımda köprü (bridged) bağdaştırıcı ve sabit IP önerilir: c
 sudo apt-get install -y git
 git clone https://github.com/CodeByPinar/damga.git
 cd damga
-sudo ./deploy/install.sh --domain damga.kurum.local --admin-email ben@kurum.local \
-     --org "Kurum A.Ş." --syslog-from 10.0.0.0/8
+sudo DAMGA_TSA_PASSWORD='kamusm-parolasi' ./deploy/install.sh \
+     --domain damga.kurum.local --admin-email ben@kurum.local \
+     --org "Kurum A.Ş." --syslog-from 10.0.0.0/8 \
+     --kamusm-id 12345 --tsa-ca kamusm-kok.pem
 ```
+
+Zaman damgası sağlayıcısı olmadan da kurulur, ama panelde **"Kurulum tamamlanmadı"** uyarısı çıkar ve yalnızca deneme amaçlı yerel damga kullanılır. Sağlayıcıyı sonradan aynı komutu sağlayıcı seçenekleriyle yeniden çalıştırarak ekleyebilirsiniz; ayrıntı [Zaman damgası](#zaman-damgası) bölümünde.
 
 **Betik seçenekleri**
 
@@ -252,12 +265,17 @@ sudo ./deploy/install.sh --domain damga.kurum.local --admin-email ben@kurum.loca
 | `--domain AD` | Nginx'in yanıt vereceği ad ve sertifikadaki ad. Varsayılan: sunucunun adı |
 | `--admin-email E` | İlk yöneticinin e-postası (yalnızca ilk kurulumda) |
 | `--admin-name "AD"` | İlk yöneticinin adı. Varsayılan: `Yönetici` |
-| `--org "KURUM"` | Yerel zaman damgası sertifikasındaki kurum adı |
+| `--org "KURUM"` | Yerel (deneme) zaman damgası sertifikasındaki kurum adı |
 | `--syslog-port N` | Syslog portu, UDP ve TCP. Varsayılan: 514 |
 | `--syslog-from CIDR` | UFW'de syslog portunu yalnızca bu ağa açar. Verilmezse herkese açılır ve betik uyarır |
 | `--demo` | Yönetici yerine hayali "Örnek Otelcilik A.Ş." verisini yükler |
 | `--no-tls` | Sertifika üretmez, yalnızca HTTP |
 | `--no-firewall` | UFW'ye dokunmaz |
+| `--kamusm-id NO` | Kamu SM müşteri numarası. Parola `DAMGA_TSA_PASSWORD` ortam değişkeninden ya da ekrandan alınır |
+| `--tsa-url URL` | RFC 3161 destekleyen başka bir sağlayıcının adresi |
+| `--tsa-name "AD"` | Sağlayıcının raporlarda görünecek adı |
+| `--tsa-user AD` | Sağlayıcı kullanıcı adı istiyorsa (parola `DAMGA_TSA_PASSWORD`) |
+| `--tsa-ca DOSYA` | Sağlayıcının kök ve ara sertifikaları (PEM). Damgalar bununla doğrulanır |
 
 **Betiğin yaptıkları**
 
@@ -314,6 +332,9 @@ Betik kodu günceller ve bekleyen migration'ları uygular. Arşive, veritabanın
 | `/opt/damga` | root | Kod (salt okunur) |
 | `/etc/damga/config.php` | root:damga 640 | Veritabanı parolaları, zaman damgası, e-posta |
 | `/etc/damga/tsa/` | root:damga-seal 750 | Yerel zaman damgası anahtarı ve sertifikaları |
+| `/etc/damga/tsa-provider.php` | root:damga 640 | Zaman damgası sağlayıcısı: kip, müşteri numarası ya da adres |
+| `/etc/damga/tsa-secret.php` | root:damga-seal 640 | Sağlayıcı parolası (web uygulaması okuyamaz) |
+| `/etc/damga/tsa-provider-ca.crt` | root 644 | Sağlayıcının kök sertifikaları; yenisi eklenince eskisi silinmez |
 | `/var/lib/damga/spool/` | syslog:damga-seal 2770 | Bugünün (henüz mühürlenmemiş) kayıtları |
 | `/var/lib/damga/archive/` | damga-seal:damga 2750 | Mühürlü günler (`.log.gz`, 0440) ve damgalar (`.tsr`) |
 | `/var/lib/damga/exports/` | damga 2770 | Dışa aktarım paketleri |
@@ -341,30 +362,39 @@ Cihazlarda NTP açık olmalı. Syslog şifresiz ve kimlik doğrulamasızdır; po
 
 ## Zaman damgası
 
-`/etc/damga/config.php` dosyasındaki `tsa` bölümü:
+Dış bir zaman damgası sağlayıcısı tanımlanana kadar kurulum **tamamlanmamış** sayılır: panelde kritik uyarı çıkar, Ayarlar sayfasındaki zaman damgası bölümü kırmızı görünür ve kurulum betiği sonunda uyarır.
 
 | Kip | Ne yapar |
 |---|---|
-| `local` (varsayılan) | Kurulumda üretilen kurum içi sertifikayla RFC 3161 damgası. Kaydın o anda var olduğunu ve sonradan değişmediğini gösterir. 5070 sayılı Kanun anlamında **nitelikli zaman damgası değildir**; panelde bu yüzden uyarı olarak görünür. |
-| `rfc3161` | Dış zaman damgası sağlayıcısı. Standart RFC 3161 HTTP isteği (`application/timestamp-query`) gönderilir, gerekirse HTTP Basic ile kimlik doğrulanır. |
-| `off` | Damga alınmaz; mühür ve zincir sürer. Panelde kritik uyarı. |
+| `kamusm` | TÜBİTAK Kamu SM zaman damgası. Standart RFC 3161 isteği, Kamu SM'nin istediği `identity` başlığıyla gönderilir: müşteri numarası, PBKDF2-SHA256 ile paroladan türetilen anahtar ve AES-256-CBC ile şifrelenmiş özet. Kalan bakiye günde bir sorgulanır; 60 günlük kullanımın altına düşünce panel uyarır. |
+| `rfc3161` | RFC 3161 destekleyen başka bir sağlayıcı. Standart HTTP isteği (`application/timestamp-query`), gerekirse HTTP Basic ile kimlik doğrulama. |
+| `local` | Kurulumda üretilen kurum içi sertifika. Yalnızca deneme ve kurum içi kanıt içindir; 5070 sayılı Kanun anlamında **nitelikli zaman damgası değildir**. Panelde "Kurulum tamamlanmadı". |
+| `off` | Damga alınmaz; mühür ve zincir sürer. Panelde "Kurulum tamamlanmadı". |
 
-Dış sağlayıcı örneği:
+**Kamu SM**
 
-```php
-'tsa' => [
-    'mode'     => 'rfc3161',
-    'url'      => 'https://zd.saglayici.com.tr/tsa',
-    'name'     => 'Sağlayıcının adı',
-    'username' => '',
-    'password' => '',
-    'ca_file'  => '/etc/damga/saglayici-kok.crt',
-],
+Müşteri numarası ve parola Kamu SM'den alınır. Kök ve ara sertifikaları Kamu SM'nin sertifika deposundan indirip tek bir PEM dosyasında birleştirin. Ardından Damga'nın kaynak klasöründe:
+
+```bash
+sudo DAMGA_TSA_PASSWORD='parola' ./deploy/install.sh --kamusm-id 12345 --tsa-ca kamusm-kok.pem
 ```
 
-Kip değişince eski günler eski damgalarıyla kalır, yeni günler yeni sağlayıcıyla damgalanır. Doğrulama her damgayı alındığı kök sertifikayla doğrulamaya çalışır; kök sertifikayı değiştirdiyseniz eskisini de saklayın.
+Betik ayarları `/etc/damga/tsa-provider.php`'ye, parolayı yalnızca mühürleme kullanıcısının okuyabildiği `/etc/damga/tsa-secret.php`'ye yazar, sonra bir deneme damgası alıp doğrular ve kalan bakiyeyi gösterir. Denemeyi sonradan tekrar etmek için (bir damga harcar):
 
-Kendi istemci kütüphanesini ya da özel kimlik doğrulama başlığını zorunlu tutan sağlayıcılar (ör. Kamu SM) bu sürümde doğrudan desteklenmiyor.
+```bash
+sudo -u damga-seal php /opt/damga/bin/tsa-test.php
+```
+
+Kamu SM istemcisi, Kamu SM'nin yayımladığı istemciyle uyumlu olduğu belirtilen açık kaynak istemcilerdeki protokole göre yazıldı ve bu protokolü taklit eden bir test sunucusuyla sınandı. **Gerçek bir Kamu SM hesabıyla henüz denenmedi.** Sorun yaşarsanız `tsa-test.php` çıktısıyla bir issue açın.
+
+**Başka bir sağlayıcı**
+
+```bash
+sudo ./deploy/install.sh --tsa-url https://zd.saglayici.com.tr/tsa --tsa-name "Sağlayıcının adı" --tsa-ca saglayici-kok.pem
+# kullanıcı adı gerekiyorsa: --tsa-user AD, parola DAMGA_TSA_PASSWORD ile
+```
+
+**Sağlayıcı değişince** mevcut günler eski damgalarıyla kalır, yeni günler yeni sağlayıcıyla damgalanır. Her damga, alındığı kipin kök sertifikasıyla doğrulanır; betik yeni kök sertifikayı mevcut dosyaya ekler, eskisini silmez. Dışa aktarım paketindeki `tsa-kok.crt`, paketteki damgalar için gereken tüm kökleri içerir.
 
 ## Talep karşılama
 
@@ -457,7 +487,7 @@ SQL
 DAMGA_TEST_DB_HOST=localhost DAMGA_CONFIG=tests/config.test.php php tests/run.php
 ```
 
-74 entegrasyon testi gerçek bir MariaDB'ye ve `openssl` komutuna karşı çalışır: mühür ve zincir, tetikleyiciler, yerel zaman damgası, değiştirilen / silinen dosyanın doğrulamada bulunması, saklama, dışa aktarım paketinin bağımsız doğrulanması, IP ve MAC süzgeçleri, uyarılar, sayfalar ve yetkiler. CI ayrıca temiz bir Ubuntu 24.04 üzerinde `install.sh`'yi demo verisiyle çalıştırır, syslog ile kayıt gönderip spool'a düştüğünü ve arşiv izinlerini denetler.
+82 entegrasyon testi gerçek bir MariaDB'ye ve `openssl` komutuna karşı çalışır: mühür ve zincir, tetikleyiciler, yerel zaman damgası, Kamu SM kimlik başlığının `openssl` ile çapraz doğrulanması ve sahte bir Kamu SM sunucusuyla uçtan uca damga, değiştirilen / silinen dosyanın doğrulamada bulunması, saklama, dışa aktarım paketinin bağımsız doğrulanması, IP ve MAC süzgeçleri, uyarılar, sayfalar ve yetkiler. CI ayrıca temiz bir Ubuntu 24.04 üzerinde `install.sh`'yi demo verisiyle çalıştırır, syslog ile kayıt gönderip spool'a düştüğünü ve arşiv izinlerini denetler.
 
 ## Güvenlik
 
@@ -470,7 +500,8 @@ DAMGA_TEST_DB_HOST=localhost DAMGA_CONFIG=tests/config.test.php php tests/run.ph
 ## Sınırlar
 
 - Damga kaydın alındıktan sonra değişmediğini gösterir; cihazın gönderdiği kaydın doğru ve eksiksiz olduğunu gösteremez. UDP'de ağda kaybolan kayıt fark edilmez; mümkünse TCP kullanın.
-- Yerel zaman damgası nitelikli değildir. Nitelikli zaman damgası için RFC 3161 destekleyen bir sağlayıcı gerekir; Kamu SM'nin kendi istemci yöntemi bu sürümde yok.
+- Yerel zaman damgası nitelikli değildir; nitelikli damga için Kamu SM ya da RFC 3161 destekleyen başka bir sağlayıcı tanımlanmalıdır.
+- Kamu SM desteği gerçek bir hesapla henüz denenmedi (bkz. [Zaman damgası](#zaman-damgası)).
 - Kayıt içeriği ayrıştırılmaz; süzgeç metin araması yapar. "Bu IP o saatte hangi MAC'teydi" sorusunun cevabı DHCP satırlarından okunur.
 - Tek sunucu. Yüksek erişilebilirlik ve birden fazla toplayıcı yok.
 - Arşiv yedeği kurulumla gelmez; ayrı bir ortama kopyalamanız gerekir.

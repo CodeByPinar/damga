@@ -228,6 +228,90 @@ test('zaman damgası kapalıyken mühür bekler, panelde uyarı', function () us
     ok(Sealer::stamp() >= 1 && Status::checks()['stamps'][0] !== 'crit');
 });
 
+echo "\nKamu SM ve dış sağlayıcı\n";
+test('yerel damgada panel "kurulum tamamlanmadı" der', function () {
+    $c = Status::checks()['tsa'];
+    ok($c[0] === 'crit' && str_contains($c[1], 'Kurulum tamamlanmadı'));
+});
+test('Kamu SM kimlik başlığı: DER yapısı, PBKDF2 ve AES openssl ile aynı', function () use ($root) {
+    $iv = str_repeat("\x11", 16);
+    $imprint = hash('sha256', 'x', true);
+    $hex = Tsa::kamusmIdentity(987654, 'gizli', $imprint, $iv);
+    file_put_contents("$root/id.der", hex2bin($hex));
+    $asn = Tsa::run(['openssl', 'asn1parse', '-inform', 'DER', '-in', "$root/id.der"]);
+    ok(preg_match_all('/prim:\s+(INTEGER|OCTET STRING)\s+(?:\[HEX DUMP\])?:(\S*)/', $asn, $m) === 5, $asn);
+    ok($m[1] === ['INTEGER', 'OCTET STRING', 'INTEGER', 'OCTET STRING', 'OCTET STRING'], $asn);
+    ok(hexdec($m[2][0]) === 987654 && hexdec($m[2][2]) === 100 && strtolower($m[2][1]) === bin2hex($iv) && strtolower($m[2][3]) === bin2hex($iv), $asn);
+    $key = trim(Tsa::run(['openssl', 'kdf', '-keylen', '32', '-kdfopt', 'digest:SHA256', '-kdfopt', 'pass:gizli',
+        '-kdfopt', 'hexsalt:' . bin2hex($iv), '-kdfopt', 'iter:100', 'PBKDF2']));
+    file_put_contents("$root/enc.bin", hex2bin($m[2][4]));
+    $dec = Tsa::run(['openssl', 'enc', '-d', '-aes-256-cbc', '-K', str_replace(':', '', $key), '-iv', bin2hex($iv), '-in', "$root/enc.bin"]);
+    ok($dec === $imprint, 'çözülen özet farklı');
+    ok(Tsa::kamusmIdentity(987654, 'gizli', $imprint) !== $hex, 'her istekte rastgele IV beklenirdi');
+});
+test('yalnızca imzalı belirteç dönerse TimeStampResp olarak sarılır', function () use ($root) {
+    $sha = hash('sha256', 'sarma');
+    $t = "$root/s.tsr";
+    Tsa::stamp($sha, $t);
+    Tsa::run(['openssl', 'ts', '-reply', '-in', $t, '-token_out', '-out', "$root/s.tok"]);
+    file_put_contents("$root/s2.tsr", Tsa::response((string) file_get_contents("$root/s.tok")));
+    Tsa::verify($sha, "$root/s2.tsr");
+    ok(Tsa::response((string) file_get_contents($t)) === file_get_contents($t), 'tam yanıt olduğu gibi kalmalı');
+});
+test('sunucunun hata metni gösterilir', fn () => throws(fn () => Tsa::response("\x30\x17\x0C\x15User 999 is not known", 'Kamu SM'), 'User 999 is not known'));
+
+// Sahte Kamu SM sunucusu
+$cnf = (new ReflectionMethod(Tsa::class, 'localConfig'))->invoke(null);
+$port = 18000 + random_int(0, 999);
+$env = getenv() + ['FAKE_TSA_CNF' => $cnf, 'FAKE_TSA_ID' => '4242', 'FAKE_TSA_PASS' => 'çok-gizli'];
+$srv = proc_open([PHP_BINARY, '-S', "127.0.0.1:$port", __DIR__ . '/fake-tsa.php'], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pp, null, $env);
+register_shutdown_function(static function () use ($srv) { proc_terminate($srv); });
+for ($i = 0; $i < 50; $i++) {
+    try {
+        fclose(fsockopen('127.0.0.1', $port));
+        break;
+    } catch (\Throwable) {
+        usleep(100000);
+    }
+}
+file_put_contents("$root/secret.php", "<?php return ['password' => 'çok-gizli'];");
+Config::set('tsa', ['mode' => 'kamusm', 'url' => "http://127.0.0.1:$port", 'customer_id' => '4242',
+    'secret_file' => "$root/secret.php", 'ca_file' => "$root/tsa/ca.crt", 'dir' => "$root/tsa", 'ca_public' => "$root/tsa/ca.crt"]);
+Tsa::resetSecret();
+test('Kamu SM kipinde günler damgalanır ve doğrulanır', function () use ($put, $day) {
+    $put('10.0.0.2', $day(4), ['kamu sm günü']);
+    Sealer::seal(null, 0);
+    $errs = [];
+    ok(Sealer::stamp(500, $errs) >= 1 && !$errs, implode(';', $errs));
+    $t = Db::one("SELECT * FROM stamps WHERE mode = 'kamusm' ORDER BY id DESC LIMIT 1");
+    ok($t !== null && $t['tsa_name'] === 'Kamu SM');
+    $sha = Db::value('SELECT sha256 FROM seals WHERE id = ?', [$t['seal_id']]);
+    Tsa::verify((string) $sha, Store::archivePath($t['token_path']));
+});
+test('Kamu SM bakiyesi okunur, panel sağlayıcıyı tamam gösterir', function () {
+    ok(Sealer::credits(true) === 4321 && setting('tsa_credits') === '4321');
+    $c = Status::checks()['tsa'];
+    ok($c[0] === 'ok' && str_contains($c[2], '4321'), implode(' | ', $c));
+});
+test('yanlış parolada damga alınmaz, hata kaydedilir', function () use ($root, $put, $day) {
+    file_put_contents("$root/secret.php", "<?php return ['password' => 'yanlis'];");
+    Tsa::resetSecret();
+    $put('10.0.0.2', $day(5), ['yanlış parola']);
+    Sealer::seal(null, 0);
+    $errs = [];
+    ok(Sealer::stamp(500, $errs) === 0 && str_contains(implode(';', $errs), 'Account could not be authenticated'), implode(';', $errs));
+    file_put_contents("$root/secret.php", "<?php return ['password' => 'çok-gizli'];");
+    Tsa::resetSecret();
+    ok(Sealer::stamp() >= 1);
+});
+test('tanımsız müşteri numarasında sunucunun mesajı görünür', function () use ($root) {
+    Config::set('tsa.customer_id', '999');
+    throws(fn () => Tsa::stamp(hash('sha256', 'y'), "$root/y.tsr"), 'User 999 is not known');
+    Config::set('tsa.customer_id', '4242');
+});
+// Yerel kipe dönülür; Kamu SM damgaları kendi kökleriyle (ca_file) doğrulanmaya devam eder.
+Config::set('tsa', ['mode' => 'local', 'dir' => "$root/tsa", 'ca_public' => "$root/tsa/ca.crt", 'ca_file' => "$root/tsa/ca.crt"]);
+
 echo "\nDoğrulama\n";
 test('sağlam arşivde bulgu yok', function () {
     $id = Verifier::queue(null);

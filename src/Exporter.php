@@ -100,14 +100,17 @@ final class Exporter
             $zip->addFromString('eslesen-kayitlar.txt', $body);
             $sums['eslesen-kayitlar.txt'] = hash('sha256', $body);
         }
-        $ca = Tsa::caFile();
-        $caPublic = (string) Config::get('tsa.ca_public', '/etc/damga/tsa-ca.crt');
-        foreach ([$caPublic, $ca] as $c) {
+        // Paketteki damgaları doğrulamak için gereken kök sertifikalar (tek dosyada).
+        $bundle = '';
+        foreach (array_unique(array_filter(array_column($list, 'mode'))) as $m) {
+            $c = $m === 'local' ? (string) Config::get('tsa.ca_public', '/etc/damga/tsa-ca.crt') : Tsa::caFile($m);
             if ($c !== '' && is_readable($c)) {
-                $zip->addFile($c, 'tsa-kok.crt');
-                $sums['tsa-kok.crt'] = hash_file('sha256', $c);
-                break;
+                $bundle .= rtrim((string) file_get_contents($c)) . "\n";
             }
+        }
+        if ($bundle !== '') {
+            $zip->addFromString('tsa-kok.crt', $bundle);
+            $sums['tsa-kok.crt'] = hash('sha256', $bundle);
         }
         $readme = self::readme($code, compact('authority', 'letterNo', 'letterDate', 'from', 'to', 'filter', 'note', 'matched'), $list, isset($sums['tsa-kok.crt']));
         $zip->addFromString('OKU-BENI.txt', $readme);
@@ -147,7 +150,7 @@ final class Exporter
         }
         $in = implode(',', array_map('intval', $sourceIds));
         return Db::all(
-            "SELECT s.*, src.host, src.name AS source_name, t.token_path, t.gen_time, t.serial
+            "SELECT s.*, src.host, src.name AS source_name, t.token_path, t.gen_time, t.serial, t.mode
                FROM seals s JOIN sources src ON src.id = s.source_id
                LEFT JOIN stamps t ON t.seal_id = s.id LEFT JOIN purges p ON p.seal_id = s.id
               WHERE s.source_id IN ($in) AND s.day BETWEEN ? AND ? AND p.id IS NULL
@@ -240,6 +243,10 @@ final class Exporter
         $lines[] = 'Zaman damgası: ' . Tsa::label() . '.';
         if (Tsa::mode() === 'local') {
             $lines[] = 'Yerel zaman damgası kurumun kendi sunucusunda üretilir; nitelikli elektronik zaman damgası değildir.';
+        }
+        $modes = array_unique(array_filter(array_column($list, 'mode')));
+        if (count($modes) > 1 || ($modes && reset($modes) !== Tsa::mode())) {
+            $lines[] = 'Bu paketteki günler farklı zaman damgası sağlayıcılarıyla damgalanmış olabilir; her damga kendi sağlayıcısının kök sertifikasıyla doğrulanır.';
         }
         return implode("\n", $lines) . "\n";
     }

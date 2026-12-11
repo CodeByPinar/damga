@@ -6,6 +6,20 @@ namespace Damga;
 /** Panel özeti: kontrol listesi ve sayılar. */
 final class Status
 {
+    /** Zaman damgası sağlayıcısı: dış sağlayıcı yoksa kurulum tamamlanmamış sayılır. */
+    public static function tsa(): array
+    {
+        $per = max(1, (int) Db::value('SELECT COUNT(*) FROM sources WHERE is_active = 1'));
+        $credits = setting('tsa_credits');
+        return match (true) {
+            Tsa::mode() === 'off'   => ['crit', 'Kurulum tamamlanmadı: zaman damgası kapalı', 'Kamu SM ya da RFC 3161 destekleyen bir zaman damgası sağlayıcısı tanımlayın.', '/settings#tsa'],
+            Tsa::mode() === 'local' => ['crit', 'Kurulum tamamlanmadı: zaman damgası sağlayıcısı yok', 'Yerel damga yalnızca deneme ve kurum içi kanıt içindir. Kamu SM ya da RFC 3161 destekleyen bir sağlayıcı tanımlayın.', '/settings#tsa'],
+            Tsa::mode() === 'kamusm' && $credits !== '' && (int) $credits < $per * 60
+                                    => ['warn', "Kamu SM bakiyesi azaldı: $credits damga", 'Günde yaklaşık ' . $per . ' damga kullanılıyor. Bakiye bitince günler damgasız kalır.', '/settings#tsa'],
+            default                 => ['ok', Tsa::label(), $credits !== '' && Tsa::mode() === 'kamusm' ? "Kalan bakiye: $credits damga." : 'Dış sağlayıcı tanımlı.', '/settings#tsa'],
+        };
+    }
+
     /**
      * Kontroller: [anahtar => [durum ok|warn|crit, başlık, açıklama, bağlantı]].
      */
@@ -40,9 +54,10 @@ final class Status
         $c['stamps'] = match (true) {
             Tsa::mode() === 'off' => ['crit', 'Zaman damgası kapalı', 'Günlük dosyalar mühürleniyor ama zaman damgası alınmıyor (tsa.mode = off).', '/settings#tsa'],
             $unstamped > 0        => ['warn', "$unstamped gün damga bekliyor", self::lastStampError() ?? 'Bir sonraki çalışmada yeniden denenecek.', '/seals?stamp=missing'],
-            Tsa::mode() === 'local' => ['warn', 'Yerel zaman damgası kullanılıyor', 'Kurum içi kanıt sağlar; nitelikli zaman damgası için bir zaman damgası sağlayıcısı tanımlayın.', '/settings#tsa'],
             default               => ['ok', 'Tüm günler zaman damgalı', Tsa::label() . '.', '/seals'],
         };
+
+        $c['tsa'] = self::tsa();
 
         $v = Verifier::last();
         $days = max(1, (int) setting('verify_days', '7'));

@@ -56,11 +56,11 @@ final class Verifier
         $failed = 0;
         $prevBySource = [];
         $rows = Db::all(
-            'SELECT s.*, p.id AS purged, t.token_path, t.token_sha256
+            'SELECT s.*, p.id AS purged, t.token_path, t.token_sha256, t.mode AS stamp_mode
                FROM seals s LEFT JOIN purges p ON p.seal_id = s.id LEFT JOIN stamps t ON t.seal_id = s.id
            ORDER BY s.source_id, s.id'
         );
-        $canStamp = function_exists('proc_open') && Tsa::mode() !== 'off';
+        $canStamp = function_exists('proc_open');
         foreach ($rows as $s) {
             $found = [];
             $sid = (int) $s['source_id'];
@@ -84,7 +84,7 @@ final class Verifier
                         $found['token'] = $s['token_path'];
                     } elseif ($canStamp && !isset($found['missing'])) {
                         try {
-                            Tsa::verify($s['sha256'], $tok);
+                            Tsa::verify($s['sha256'], $tok, $s['stamp_mode']);
                         } catch (\Throwable $e) {
                             $found['stamp'] = $e->getMessage();
                         }

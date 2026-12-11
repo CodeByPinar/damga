@@ -193,11 +193,27 @@ final class Sealer
                 Db::insert('INSERT INTO stamp_failures (seal_id, error) VALUES (?, ?)', [$s['id'], $msg]);
                 $errors[] = "damga #{$s['id']}: $msg";
                 // Sunucuya ulaşılamıyorsa diğerlerini denemenin anlamı yok.
-                if (Tsa::mode() === 'rfc3161') {
+                if (Tsa::external()) {
                     break;
                 }
             }
         }
+        return $n;
+    }
+
+    /** Kamu SM bakiyesini günde bir sorgular ve ayarlara yazar. */
+    public static function credits(bool $force = false): ?int
+    {
+        if (Tsa::mode() !== 'kamusm') {
+            return null;
+        }
+        $at = setting('tsa_credits_at');
+        if (!$force && $at !== '' && strtotime($at) > time() - 86400) {
+            return (int) setting('tsa_credits');
+        }
+        $n = Tsa::kamusmCredits();
+        Db::exec('REPLACE INTO settings (k, v) VALUES (?, ?), (?, ?)', ['tsa_credits', (string) $n, 'tsa_credits_at', date('Y-m-d H:i:s')]);
+        settings_reset();
         return $n;
     }
 
@@ -256,6 +272,7 @@ final class Sealer
         $r['new_sources'] = $step('tarama', static fn () => self::scan());
         $r['sealed'] = $step('mühür', static function () use (&$errors) { return self::seal(null, self::SETTLE_SECONDS, $errors); });
         $r['stamped'] = $step('damga', static function () use (&$errors) { return self::stamp(500, $errors); });
+        $step('bakiye', static fn () => self::credits());
         $r['purged'] = $step('saklama', static function () use (&$errors) { return self::purge(null, $errors); });
         $r['verified'] = $step('doğrulama', static fn () => Verifier::runDue());
         $step('bildirim', static fn () => Notify::all());

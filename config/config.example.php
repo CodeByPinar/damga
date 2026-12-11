@@ -28,18 +28,26 @@ return [
     // E-postalardaki bağlantılar için uygulamanın adresi.
     'app_url' => 'https://damga.kurum.local',
 
-    // Zaman damgası. local: install.sh'nin ürettiği kurum içi sertifika
-    // (nitelikli değildir). rfc3161: dış sağlayıcı. off: damga alınmaz.
+    // Zaman damgası. Dış sağlayıcı tanımlanana kadar kurulum tamamlanmamış
+    // sayılır. Sağlayıcıyı install.sh ile tanımlamak önerilir (--kamusm-id ya
+    // da --tsa-url); betik ayarları /etc/damga/tsa-provider.php'ye, parolayı
+    // /etc/damga/tsa-secret.php'ye yazar ve bu bölümün üzerine uygular.
+    //   kamusm  : TÜBİTAK Kamu SM (customer_id; parola tsa-secret.php'de)
+    //   rfc3161 : RFC 3161 destekleyen başka bir sağlayıcı (url)
+    //   local   : install.sh'nin ürettiği kurum içi sertifika (deneme; nitelikli değildir)
+    //   off     : damga alınmaz
     'tsa' => [
         'mode'      => 'local',
         'dir'       => '/etc/damga/tsa',          // local: ca.crt, tsa.crt, tsa.key
-        'ca_public' => '/etc/damga/tsa-ca.crt',   // pakete konan kök sertifika
+        'ca_public' => '/etc/damga/tsa-ca.crt',   // yerel kökün açık kopyası
+        // 'mode'        => 'kamusm',
+        // 'customer_id' => '12345',
+        // 'url'         => 'http://zd.kamusm.gov.tr',   // varsayılan
         // 'mode'     => 'rfc3161',
         // 'url'      => 'https://zd.saglayici.com.tr/tsa',
         // 'name'     => 'Sağlayıcının adı',
         // 'username' => '',
-        // 'password' => '',
-        // 'ca_file'  => '/etc/damga/saglayici-kok.crt',
+        // 'ca_file'  => '/etc/damga/tsa-provider-ca.crt',   // dış sağlayıcının kökleri
     ],
 
     // rsyslog'un dinlediği port (yalnızca rehber sayfasında gösterilir;

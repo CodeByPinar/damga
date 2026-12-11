@@ -22,6 +22,13 @@ final class Config
                     throw new \RuntimeException("Yapılandırma dosyası bir dizi döndürmeli: $file");
                 }
                 self::$values = $values;
+                $provider = (string) ($values['tsa']['provider_file'] ?? dirname($file) . '/tsa-provider.php');
+                if (is_file($provider) && is_readable($provider)) {
+                    $p = require $provider;
+                    if (is_array($p)) {
+                        self::$values['tsa'] = $p + (self::$values['tsa'] ?? []);
+                    }
+                }
                 return;
             }
         }

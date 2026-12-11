@@ -4,7 +4,7 @@ use Damga\Tsa;
 $mode = Tsa::mode();
 ?>
 <div class="page-head"><div><h1>Ayarlar</h1>
-  <p class="muted">Kurum bilgileri dışa aktarım paketlerine girer. Zaman damgası ve e-posta ayarları sunucudaki <code>/etc/damga/config.php</code> dosyasındadır.</p></div></div>
+  <p class="muted">Kurum bilgileri dışa aktarım paketlerine girer. Zaman damgası sağlayıcısı kurulum betiğiyle, e-posta ayarları sunucudaki <code>/etc/damga/config.php</code> dosyasında tanımlanır.</p></div></div>
 
 <form method="post" action="/settings" class="stack">
   <?= csrf_field() ?>
@@ -38,26 +38,26 @@ $mode = Tsa::mode();
   <div><button class="btn btn-primary">Kaydet</button></div>
 </form>
 
-<section class="card stack" id="tsa">
+<section class="card stack<?= Tsa::external() ? '' : ' card-crit' ?>" id="tsa">
   <div class="section-head"><h2>Zaman damgası</h2>
-    <?= badge($mode === 'rfc3161' ? 'ok' : ($mode === 'local' ? 'part' : 'crit'), Tsa::label()) ?></div>
-  <?php if ($mode === 'local'): ?>
-    <p>Damgalar bu sunucuda, kurulumda üretilen kurum içi bir sertifikayla atılıyor. Kaydın o anda var olduğunu ve sonradan değişmediğini gösterir; ancak 5070 sayılı Kanun anlamında nitelikli zaman damgası değildir.</p>
-  <?php elseif ($mode === 'off'): ?>
-    <p class="penalty">Zaman damgası kapalı. Günlük dosyalar mühürleniyor ama damga alınmıyor.</p>
-  <?php else: ?>
+    <?= badge(Tsa::external() ? 'ok' : 'crit', Tsa::label()) ?></div>
+  <?php if ($mode === 'kamusm'): ?>
+    <p>Damgalar TÜBİTAK Kamu SM'den alınıyor<?= setting('tsa_credits') !== '' ? '. Kalan bakiye: <strong>' . e(setting('tsa_credits')) . '</strong> damga (' . e(ago(setting('tsa_credits_at'))) . ' sorgulandı)' : '' ?>.</p>
+  <?php elseif ($mode === 'rfc3161'): ?>
     <p>Damgalar dış zaman damgası sunucusundan alınıyor.</p>
+  <?php else: ?>
+    <p class="penalty"><strong>Kurulum tamamlanmadı.</strong> <?= $mode === 'off' ? 'Zaman damgası kapalı; günlük dosyalar mühürleniyor ama damga alınmıyor.' : 'Damgalar bu sunucuda, kurulumda üretilen kurum içi bir sertifikayla atılıyor. Bu yalnızca deneme ve kurum içi kanıt içindir; 5070 sayılı Kanun anlamında nitelikli zaman damgası değildir.' ?></p>
   <?php endif; ?>
-  <p class="muted small">Bir zaman damgası sağlayıcısıyla anlaştıysanız <code>/etc/damga/config.php</code> dosyasında şunu tanımlayın; mevcut günler eski damgalarıyla kalır, yeni günler yeni sağlayıcıyla damgalanır:</p>
-  <pre class="logview">'tsa' => [
-    'mode'     => 'rfc3161',
-    'url'      => 'https://zd.saglayici.com.tr/tsa',
-    'name'     => 'Sağlayıcının adı',
-    'username' => '',   // gerekiyorsa
-    'password' => '',
-    'ca_file'  => '/etc/damga/saglayici-kok.crt',
-],</pre>
-  <p class="muted small">Sağlayıcı standart RFC 3161 HTTP isteği kabul etmeli. Kendi istemci kütüphanesini ya da özel kimlik doğrulamasını zorunlu tutan sağlayıcılar (ör. Kamu SM) için ek geliştirme gerekir.</p>
+  <h3>Sağlayıcı tanımlama</h3>
+  <p class="muted small">Sunucuda, Damga'nın kaynak klasöründe kurulum betiğini sağlayıcı bilgileriyle yeniden çalıştırın. Mevcut kayıtlara dokunulmaz; mevcut günler eski damgalarıyla kalır, yeni günler yeni sağlayıcıyla damgalanır. Betik sonunda bir deneme damgası alır.</p>
+  <p class="muted small"><strong>Kamu SM</strong> (müşteri numarası ve parola Kamu SM'den alınır):</p>
+  <pre class="logview">sudo DAMGA_TSA_PASSWORD='parola' ./deploy/install.sh \
+  --kamusm-id 12345 --tsa-ca kamusm-kok.pem</pre>
+  <p class="muted small"><strong>RFC 3161 destekleyen başka bir sağlayıcı:</strong></p>
+  <pre class="logview">sudo ./deploy/install.sh --tsa-url https://zd.saglayici.com.tr/tsa \
+  --tsa-name "Sağlayıcının adı" --tsa-ca saglayici-kok.pem
+# kullanıcı adı gerekiyorsa: --tsa-user AD  (parola DAMGA_TSA_PASSWORD ile)</pre>
+  <p class="muted small"><code>--tsa-ca</code>: sağlayıcının kök ve ara sertifikaları (PEM, tek dosyada). Her damga alındığında bu sertifikalarla doğrulanır; dosya yoksa damga alınmaz. Parola yalnızca mühürleme kullanıcısının okuyabildiği <code>/etc/damga/tsa-secret.php</code> dosyasına yazılır.</p>
 </section>
 
 <section class="card stack" id="zamanlayici">
