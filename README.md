@@ -506,6 +506,10 @@ DAMGA_TEST_DB_HOST=localhost DAMGA_CONFIG=tests/config.test.php php tests/run.ph
 - Tek sunucu. Yüksek erişilebilirlik ve birden fazla toplayıcı yok.
 - Arşiv yedeği kurulumla gelmez; ayrı bir ortama kopyalamanız gerekir.
 
+## Yol haritası
+
+- **Saatlik ara mühür.** Bugün bir günün kaydı gün kapanınca mühürleniyor; kayıt o zamana kadar sunucuda mühürsüz duruyor. Açık günün dosyası saatlik parçalar hâlinde mühürlenip damgalanacak, böylece kaydın değiştirilebileceği süre en fazla bir saat olacak.
+
 ## Lisans
 
 [MIT](LICENSE)
