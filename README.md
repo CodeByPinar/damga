@@ -27,6 +27,8 @@ Damga, güvenlik duvarı, DHCP sunucusu ve hotspot cihazlarının syslog kayıtl
 
 PHP 8.3 + MariaDB + rsyslog ile yazıldı. Framework, Composer bağımlılığı ve CDN yok. Ubuntu Server 24.04 üzerinde tek komutla kurulur.
 
+> **Kullanım kılavuzu:** [Damga-Kullanim-Kilavuzu.pdf](docs/kilavuz/Damga-Kullanim-Kilavuzu.pdf) (29 sayfa, A4). Kavramlar, roller, cihazları bağlama, kaynaklar, mühürlü günler, zaman damgası, doğrulama, kayıt talebini karşılama, paketin bağımsız doğrulanması, saklama, uyarılar, yönetim, önerilen çalışma düzeni ve sık sorulan sorular.
+
 > Damga hukuki görüş yerine geçmez. Saklama süresi, zaman damgasının türü ve kayıtların içeriği için kurumunuzun hukuk birimiyle ve cihaz üreticinizle teyit edin.
 
 ## İçindekiler
