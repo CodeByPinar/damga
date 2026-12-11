@@ -1,0 +1,10 @@
+[Unit]
+Description=Damga - 10 dakikada bir muhurleme ve dogrulama
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,439 @@
+<?php
+declare(strict_types=1);
+
+// Entegrasyon testleri — GERÇEK bir MariaDB'ye karşı çalışır ve test
+// veritabanını SIFIRLAR. Asla üretim veritabanına yöneltmeyin.
+//
+//   DAMGA_CONFIG=tests/config.test.php php tests/run.php
+//
+// openssl komut satırı aracı gerekir (yerel zaman damgası). Dosyalar geçici
+// bir dizinde oluşturulur ve sonunda silinir.
+
+require __DIR__ . '/../src/bootstrap.php';
+
+use Damga\Auth;
+use Damga\Config;
+use Damga\Db;
+use Damga\Exporter;
+use Damga\Notify;
+use Damga\Sealer;
+use Damga\Sources;
+use Damga\Status;
+use Damga\Store;
+use Damga\Tsa;
+use Damga\Verifier;
+
+if (!str_contains((string) Config::get('db.dsn'), 'test')) {
+    fwrite(STDERR, "Güvenlik: test veritabanı adında 'test' geçmeli.\n");
+    exit(2);
+}
+
+$passed = 0;
+$failed = 0;
+function test(string $name, callable $fn): void
+{
+    global $passed, $failed;
+    try {
+        $fn();
+        $passed++;
+        echo "  \033[32m✓\033[0m $name\n";
+    } catch (\Throwable $e) {
+        $failed++;
+        echo "  \033[31m✗\033[0m $name\n      " . get_class($e) . ': ' . $e->getMessage() . "\n";
+    }
+}
+function ok(bool $cond, string $msg = 'beklenen koşul sağlanmadı'): void
+{
+    if (!$cond) {
+        throw new \RuntimeException($msg);
+    }
+}
+function throws(callable $fn, string $contains = ''): void
+{
+    try {
+        $fn();
+    } catch (\Throwable $e) {
+        if ($contains !== '' && !str_contains($e->getMessage(), $contains)) {
+            throw new \RuntimeException("Hata bekleniyordu ama mesaj farklı: {$e->getMessage()}");
+        }
+        return;
+    }
+    throw new \RuntimeException('Hata bekleniyordu, oluşmadı.' . ($contains ? " ($contains)" : ''));
+}
+function rrmdir(string $d): void
+{
+    if (!is_dir($d)) {
+        return;
+    }
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($d, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST) as $f) {
+        @chmod($f->getPathname(), 0700);
+        $f->isDir() ? rmdir($f->getPathname()) : unlink($f->getPathname());
+    }
+    rmdir($d);
+}
+
+// ------------------------------------------------------------------ Sıfırla ve kur
+echo "Test veritabanı sıfırlanıyor…\n";
+$mig = Db::connect('db_migrate');
+$mig->exec('SET FOREIGN_KEY_CHECKS = 0');
+foreach ($mig->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN) as $t) {
+    $mig->exec("DROP TABLE `$t`");
+}
+$mig->exec('SET FOREIGN_KEY_CHECKS = 1');
+passthru(PHP_BINARY . ' ' . escapeshellarg(__DIR__ . '/../bin/migrate.php'), $code);
+ok($code === 0, 'migration başarısız');
+
+$root = sys_get_temp_dir() . '/damga-test-' . bin2hex(random_bytes(4));
+foreach (['spool', 'archive', 'exports', 'state'] as $k) {
+    Config::set("paths.$k", "$root/$k");
+    Store::ensure("$root/$k");
+}
+passthru('bash ' . escapeshellarg(__DIR__ . '/../deploy/tsa-local.sh') . ' ' . escapeshellarg("$root/tsa") . ' "Test Kurumu" > /dev/null', $code);
+ok($code === 0, 'yerel TSA sertifikası üretilemedi');
+Config::set('tsa', ['mode' => 'local', 'dir' => "$root/tsa", 'ca_public' => "$root/tsa/ca.crt"]);
+register_shutdown_function(static fn () => rrmdir($root));
+
+$_SESSION = [];
+set_error_handler(static function (int $no, string $msg, string $file, int $line): bool {
+    throw new \ErrorException($msg, 0, $no, $file, $line);
+});
+$mk = static fn (string $email, string $role): array => [
+    'id' => Db::insert('INSERT INTO users (email, name, role, password_hash) VALUES (?, ?, ?, ?)',
+        [$email, ucfirst(strtok($email, '@')), $role, password_hash('x', PASSWORD_DEFAULT)]),
+    'email' => $email, 'name' => ucfirst(strtok($email, '@')), 'role' => $role, 'totp_enabled' => 0,
+];
+$admin = $mk('admin@test.local', 'admin');
+$op = $mk('operator@test.local', 'operator');
+$viewer = $mk('viewer@test.local', 'viewer');
+Auth::actAs($op);
+
+$today = date('Y-m-d');
+$day = static fn (int $ago): string => date('Y-m-d', strtotime("$today -$ago days"));
+$put = static function (string $host, string $d, array $lines, ?int $mtime = null) use ($root): string {
+    Store::ensure("$root/spool/$host");
+    $f = "$root/spool/$host/$d.log";
+    file_put_contents($f, implode("\n", $lines) . "\n", FILE_APPEND);
+    touch($f, $mtime ?? strtotime($d) + 86000);
+    return $f;
+};
+
+echo "\nŞema ve ayarlar\n";
+test('migration tekrar çalıştırılabilir', function () {
+    exec(PHP_BINARY . ' ' . escapeshellarg(__DIR__ . '/../bin/migrate.php'), $out, $code);
+    ok($code === 0 && str_contains(implode("\n", $out), 'güncel'));
+});
+test('saklama süresi varsayılan 730 gün', fn () => ok(setting('retention_days') === '730' && Sealer::retentionDays() === 730));
+test('730 günden kısa saklama süresi kaydedilmez (tetikleyici)', fn () => throws(
+    fn () => Db::exec("REPLACE INTO settings (k, v) VALUES ('retention_days', '365')"), '730'));
+test('uygulama hesabı tetikleyici silemez', fn () => throws(fn () => Db::exec('DROP TRIGGER trg_seal_bu')));
+
+echo "\nKaynaklar\n";
+$fw = Sources::save(['host' => '10.0.0.1', 'name' => 'Güvenlik duvarı', 'kind' => 'firewall']);
+$dh = Sources::save(['host' => '10.0.0.2', 'name' => 'DHCP', 'kind' => 'dhcp']);
+test('IP adresi olmayan kaynak kaydedilmez', fn () => throws(fn () => Sources::save(['host' => 'fw.local', 'name' => 'x', 'kind' => 'firewall']), 'IP'));
+test('aynı IP için ikinci kaynak açılmaz', fn () => throws(fn () => Sources::save(['host' => '10.0.0.1', 'name' => 'x', 'kind' => 'firewall']), 'zaten'));
+test('tanımsız adresten gelen log için kaynak kendiliğinden açılır', function () use ($put, $day) {
+    $put('10.9.9.9', $day(0), ['x'], time());
+    ok(Sealer::scan() === 1);
+    $s = Db::one("SELECT * FROM sources WHERE host = '10.9.9.9'");
+    ok($s && (int) $s['auto_registered'] === 1 && (int) $s['today_bytes'] === 2 && $s['last_seen_at'] !== null);
+});
+test('IP adresi olmayan spool dizini yok sayılır', function () use ($root) {
+    Store::ensure("$root/spool/kotu-ad");
+    ok(!array_key_exists('kotu-ad', Sealer::spoolHosts()));
+});
+
+echo "\nMühür\n";
+$lines = static fn (string $d, string $host, int $n, string $extra = '') => array_map(
+    static fn ($i) => "{$d}T10:00:0" . ($i % 10) . "+03:00 $host fw filterlog: pass 10.10.5." . (20 + $i % 5) . ":5000 -> 8.8.8.8:53 $extra", range(1, $n));
+$put('10.0.0.1', $day(3), $lines($day(3), '10.0.0.1', 50));
+$put('10.0.0.1', $day(2), $lines($day(2), '10.0.0.1', 40));
+$put('10.0.0.1', $day(1), $lines($day(1), '10.0.0.1', 30, 'mac 02:11:22:33:44:55'));
+$put('10.0.0.2', $day(1), ["{$day(1)}T09:00:00+03:00 10.0.0.2 dhcp dhcpd: DHCPACK on 10.10.5.23 to 02:11:22:33:44:55 (LAPTOP) via eth1",
+    "{$day(1)}T09:30:00+03:00 10.0.0.2 dhcp dhcpd: DHCPACK on 10.10.5.230 to 02:99:88:77:66:55 (PHONE) via eth1"]);
+$put('10.0.0.1', $day(0), $lines($day(0), '10.0.0.1', 5), time());
+$put('10.0.0.2', $day(2), ['taze'], time() - 60);
+$errs = [];
+$n = Sealer::seal($today, Sealer::SETTLE_SECONDS, $errs);
+test('kapanmış günler mühürlenir; bugün ve yeni yazılmış dosya beklenir', function () use ($n, $errs, $root, $day) {
+    ok($n === 4, "mühür sayısı $n " . implode(';', $errs));
+    ok(is_file("$root/spool/10.0.0.1/{$day(0)}.log") && is_file("$root/spool/10.0.0.2/{$day(2)}.log"));
+    ok(!is_file("$root/spool/10.0.0.1/{$day(3)}.log"), 'mühürlenen spool dosyası silinmedi');
+});
+$s3 = Db::one('SELECT * FROM seals WHERE source_id = ? AND day = ?', [$fw, $day(3)]);
+$s1 = Db::one('SELECT * FROM seals WHERE source_id = ? AND day = ?', [$fw, $day(1)]);
+test('arşiv dosyası sıkıştırılmış, salt okunur ve özeti tutuyor', function () use ($s3) {
+    $p = Store::archivePath($s3['file_path']);
+    ok(is_file($p) && (fileperms($p) & 0777) === 0440);
+    ok(hash_file('sha256', $p) === $s3['sha256'] && (int) $s3['line_count'] === 50);
+    ok(count(gzfile($p)) === 50);
+});
+test('zincir: ilk gün sıfırdan, sonraki gün öncekine bağlı', function () use ($fw, $s3) {
+    $rows = Db::all('SELECT * FROM seals WHERE source_id = ? ORDER BY id', [$fw]);
+    ok($rows[0]['prev_chain'] === Sealer::ZERO && $rows[1]['prev_chain'] === $rows[0]['chain'] && $rows[2]['prev_chain'] === $rows[1]['chain']);
+    ok($s3['chain'] === Sealer::chain(Sealer::ZERO, $fw, $s3['day'], 1, $s3['sha256']));
+});
+test('kaynakların zincirleri birbirinden bağımsız', function () use ($dh) {
+    ok(Db::value('SELECT prev_chain FROM seals WHERE source_id = ? ORDER BY id LIMIT 1', [$dh]) === Sealer::ZERO);
+});
+test('aynı güne geç gelen kayıt 2. parça olarak mühürlenir', function () use ($put, $day, $fw) {
+    $put('10.0.0.1', $day(1), ['geç gelen satır']);
+    $errs = [];
+    ok(Sealer::seal(null, 0, $errs) >= 1, implode(';', $errs));
+    $p = Db::one('SELECT * FROM seals WHERE source_id = ? AND day = ? AND part = 2', [$fw, $day(1)]);
+    ok($p && str_ends_with($p['file_path'], '-2.log.gz') && (int) $p['line_count'] === 1);
+});
+test('zinciri tutmayan mühür eklenemez (tetikleyici)', fn () => throws(fn () => Db::insert(
+    'INSERT INTO seals (source_id, day, part, file_path, raw_bytes, gz_bytes, line_count, sha256, prev_chain, chain) VALUES (?, ?, 9, ?, 1, 1, 1, ?, ?, ?)',
+    [$fw, $day(1), 'x/y.log.gz', str_repeat('a', 64), Sealer::ZERO, str_repeat('b', 64)]), 'Zincir'));
+test('doğru hesaplanmış ama önceki zinciri atlayan mühür eklenemez', function () use ($fw, $day) {
+    $sha = str_repeat('c', 64);
+    throws(fn () => Db::insert(
+        'INSERT INTO seals (source_id, day, part, file_path, raw_bytes, gz_bytes, line_count, sha256, prev_chain, chain) VALUES (?, ?, 9, ?, 1, 1, 1, ?, ?, ?)',
+        [$fw, $day(1), 'x/z.log.gz', $sha, Sealer::ZERO, Sealer::chain(Sealer::ZERO, $fw, $day(1), 9, $sha)]), 'Zincir');
+});
+test('mühür kaydı değiştirilemez ve silinemez', function () use ($s3) {
+    throws(fn () => Db::exec('UPDATE seals SET sha256 = ? WHERE id = ?', [str_repeat('0', 64), $s3['id']]), 'değiştirilemez');
+    throws(fn () => Db::exec('DELETE FROM seals WHERE id = ?', [$s3['id']]), 'silinemez');
+});
+test('mühürlü günü olan kaynağın IP adresi değiştirilemez', fn () => throws(
+    fn () => Sources::save(['host' => '10.0.0.99', 'name' => 'x', 'kind' => 'firewall'], $fw), 'değiştirilemez'));
+test('mühürlü günü olan kaynak silinemez', fn () => throws(fn () => Db::exec('DELETE FROM sources WHERE id = ?', [$fw]), 'silinemez'));
+
+echo "\nZaman damgası\n";
+$errs = [];
+$st = Sealer::stamp(500, $errs);
+test('her mühür için yerel zaman damgası alınır', function () use ($st, $errs) {
+    ok($st === (int) Db::value('SELECT COUNT(*) FROM seals') && !$errs, "$st damga; " . implode(';', $errs));
+});
+test('damga dosyası mühürle aynı yerde ve doğrulanıyor', function () use ($s3) {
+    $t = Db::one('SELECT * FROM stamps WHERE seal_id = ?', [$s3['id']]);
+    $p = Store::archivePath($t['token_path']);
+    ok(str_ends_with($t['token_path'], '.tsr') && is_file($p) && hash_file('sha256', $p) === $t['token_sha256']);
+    Tsa::verify($s3['sha256'], $p);
+    ok(abs(strtotime($t['gen_time']) - time()) < 300, 'damga zamanı şimdiden uzak: ' . $t['gen_time']);
+});
+test('damga başka bir özet için doğrulanmaz', function () use ($s3, $s1) {
+    $t = Db::value('SELECT token_path FROM stamps WHERE seal_id = ?', [$s3['id']]);
+    throws(fn () => Tsa::verify($s1['sha256'], Store::archivePath((string) $t)), 'openssl');
+});
+test('damgası olan mühür tekrar damgalanmaz', fn () => ok(Sealer::stamp() === 0));
+test('damga kaydı değiştirilemez', fn () => throws(fn () => Db::exec("UPDATE stamps SET serial = 'x'"), 'değiştirilemez'));
+test('zaman damgası kapalıyken mühür bekler, panelde uyarı', function () use ($put, $day) {
+    Config::set('tsa.mode', 'off');
+    $put('10.0.0.2', $day(3), ['kapalı damga']);
+    Sealer::seal(null, 0);
+    ok(Sealer::stamp() === 0 && Status::checks()['stamps'][0] === 'crit');
+    Config::set('tsa.mode', 'local');
+    ok(Sealer::stamp() >= 1 && Status::checks()['stamps'][0] !== 'crit');
+});
+
+echo "\nDoğrulama\n";
+test('sağlam arşivde bulgu yok', function () {
+    $id = Verifier::queue(null);
+    ok(Verifier::run($id) === 0);
+    $r = Db::one('SELECT * FROM verify_runs WHERE id = ?', [$id]);
+    ok($r['status'] === 'done' && (int) $r['checked'] === (int) Db::value('SELECT COUNT(*) FROM seals'));
+});
+test('sırada bekleyen varken ikinci istek açılmaz', function () {
+    $a = Verifier::queue(1);
+    ok(Verifier::queue(1) === $a);
+    Verifier::run($a);
+});
+test('tamamlanmış doğrulama kaydı değiştirilemez', fn () => throws(fn () => Db::exec("UPDATE verify_runs SET failed = 9 WHERE status = 'done'"), 'değiştirilemez'));
+test('değiştirilen dosya, silinen dosya ve değiştirilen damga bulunur', function () use ($s3, $s1) {
+    $p3 = Store::archivePath($s3['file_path']);
+    chmod($p3, 0640);
+    $orig = file_get_contents($p3);
+    file_put_contents($p3, gzencode("sahte satır\n"));
+    $p1 = Store::archivePath($s1['file_path']);
+    chmod($p1, 0640);
+    rename($p1, "$p1.bak");
+    $tok = Store::archivePath((string) Db::value('SELECT token_path FROM stamps WHERE seal_id = (SELECT MAX(id) FROM seals)'));
+    chmod($tok, 0640);
+    $tokOrig = file_get_contents($tok);
+    file_put_contents($tok, $tokOrig . 'x');
+    $id = Verifier::queue(null);
+    $f = Verifier::run($id);
+    $probs = array_column(Db::all('SELECT problem FROM verify_failures WHERE run_id = ?', [$id]), 'problem');
+    file_put_contents($p3, $orig);
+    rename("$p1.bak", $p1);
+    file_put_contents($tok, $tokOrig);
+    ok($f === 3 && in_array('hash', $probs, true) && in_array('missing', $probs, true) && in_array('token', $probs, true), implode(',', $probs));
+    ok((int) Db::value("SELECT COUNT(*) FROM mail_log WHERE kind = 'verify' AND ref = ?", [(string) $id]) === 2);
+    ok(Status::checks()['verify'][0] === 'crit');
+    ok(Verifier::run(Verifier::queue(null)) === 0 && Status::checks()['verify'][0] === 'ok');
+});
+test('periyodik doğrulama süresi gelmeden yeniden açılmaz', function () {
+    Db::insert("INSERT INTO verify_runs (trigger_kind, status, finished_at) VALUES ('schedule', 'done', NOW())");
+    ok(Verifier::runDue() === 0);
+});
+
+echo "\nSaklama\n";
+test('saklama süresi dolmamış gün silinemez (tetikleyici)', fn () => throws(
+    fn () => Db::insert('INSERT INTO purges (seal_id, retention_days) VALUES (?, 0)', [$s3['id']]), 'dolmamış'));
+test('süresi dolan günün dosyası silinir, mühür kaydı kalır', function () use ($put) {
+    $old = date('Y-m-d', strtotime('-800 days'));
+    $put('10.0.0.5', $old, ['eski kayıt']);
+    Sealer::seal(null, 0);
+    $sid = (int) Db::value("SELECT s.id FROM seals s JOIN sources src ON src.id = s.source_id WHERE src.host = '10.0.0.5'");
+    Sealer::stamp();
+    $path = Store::archivePath((string) Db::value('SELECT file_path FROM seals WHERE id = ?', [$sid]));
+    ok(is_file($path));
+    ok(Sealer::purge() === 1);
+    ok(!is_file($path) && !is_file(preg_replace('/\.log\.gz$/', '.tsr', $path)));
+    $p = Db::one('SELECT * FROM purges WHERE seal_id = ?', [$sid]);
+    ok($p && (int) $p['retention_days'] === 730 && Db::value('SELECT 1 FROM seals WHERE id = ?', [$sid]));
+    ok(Sealer::purge() === 0);
+    $id = Verifier::queue(null);
+    ok(Verifier::run($id) === 0, 'silinen gün doğrulamada sorun sayıldı');
+});
+
+echo "\nDışa aktarım\n";
+$ex = static fn (array $over = []): array => $over + ['authority' => 'Test Başsavcılığı', 'letter_no' => '2026/1', 'letter_date' => $today,
+    'date_from' => $day(3), 'date_to' => $day(1), 'sources' => [$fw, $dh], 'filter_text' => '10.10.5.23'];
+test('talep yazısı olmadan paket hazırlanmaz', fn () => throws(fn () => Exporter::create($ex(['letter_no' => '']), $op['id']), 'yazının'));
+test('ters tarih aralığı reddedilir', fn () => throws(fn () => Exporter::create($ex(['date_from' => $day(1), 'date_to' => $day(3)]), $op['id']), 'Bitiş'));
+test('366 günü aşan aralık reddedilir', fn () => throws(fn () => Exporter::create($ex(['date_from' => $day(400), 'date_to' => $day(1)]), $op['id']), 'en fazla'));
+test('kayıt olmayan aralık reddedilir', fn () => throws(fn () => Exporter::create($ex(['date_from' => $day(60), 'date_to' => $day(50)]), $op['id']), 'kayıt yok'));
+$code = Exporter::create($ex(), $op['id']);
+$x = Db::one('SELECT * FROM exports WHERE code = ?', [$code]);
+test('paket kodu TLP-YIL-NNNN, özet kayıtlı', function () use ($code, $x) {
+    ok((bool) preg_match('/^TLP-\d{4}-0001$/', $code));
+    ok(hash_file('sha256', Store::exportPath($x['file_path'])) === $x['file_sha256']);
+});
+test('IP süzgeci tam eşleşir (10.10.5.23 ≠ 10.10.5.230)', function () use ($x) {
+    $p = Exporter::preview($x);
+    ok((int) $x['lines_matched'] === count($p) && count($p) > 0);
+    ok(!array_filter($p, static fn ($l) => str_contains($l, '10.10.5.230')));
+    ok((bool) array_filter($p, static fn ($l) => str_contains($l, 'DHCPACK on 10.10.5.23 ')));
+});
+test('pakette mühürlü dosyalar, damgalar, kök sertifika ve SHA256SUMS', function () use ($x, $s3) {
+    $z = new ZipArchive();
+    ok($z->open(Store::exportPath($x['file_path'])) === true);
+    $names = [];
+    for ($i = 0; $i < $z->numFiles; $i++) {
+        $names[] = $z->getNameIndex($i);
+    }
+    ok(in_array('kayitlar/' . $s3['file_path'], $names, true) && in_array('tsa-kok.crt', $names, true) && in_array('OKU-BENI.txt', $names, true));
+    ok(count(array_filter($names, static fn ($n) => str_ends_with($n, '.tsr'))) === (int) $x['files_count']);
+    $sums = $z->getFromName('SHA256SUMS');
+    ok(str_contains($sums, $s3['sha256'] . '  kayitlar/' . $s3['file_path']));
+    foreach (explode("\n", trim($sums)) as $l) {
+        [$h, $n] = explode('  ', $l, 2);
+        ok(hash('sha256', (string) $z->getFromName($n)) === $h, "özet tutmuyor: $n");
+    }
+    ok(str_contains((string) $z->getFromName('OKU-BENI.txt'), 'openssl ts -verify'));
+    $z->close();
+});
+test('paketteki damga bağımsız olarak doğrulanır', function () use ($x, $s3, $root) {
+    $z = new ZipArchive();
+    $z->open(Store::exportPath($x['file_path']));
+    $d = "$root/cikis";
+    $z->extractTo($d);
+    $z->close();
+    $tsr = preg_replace('/\.log\.gz$/', '.tsr', "$d/kayitlar/{$s3['file_path']}");
+    Tsa::run(['openssl', 'ts', '-verify', '-data', "$d/kayitlar/{$s3['file_path']}", '-in', $tsr, '-CAfile', "$d/tsa-kok.crt"]);
+});
+test('MAC süzgeci ayraçtan bağımsız', function () use ($ex, $op) {
+    $c = Exporter::create($ex(['filter_text' => '02-11-22-33-44-55']), $op['id']);
+    $p = Exporter::preview(Db::one('SELECT * FROM exports WHERE code = ?', [$c]));
+    ok(count($p) >= 2 && (bool) array_filter($p, static fn ($l) => str_contains($l, '02:11:22:33:44:55')));
+});
+test('süzgeçsiz pakette satır sayısı mühürlerin toplamı', function () use ($ex, $op, $fw, $day) {
+    $c = Exporter::create($ex(['filter_text' => '', 'sources' => [$fw]]), $op['id']);
+    $e = Db::one('SELECT * FROM exports WHERE code = ?', [$c]);
+    ok((int) $e['lines_matched'] === (int) Db::value('SELECT SUM(line_count) FROM seals WHERE source_id = ? AND day BETWEEN ? AND ?', [$fw, $day(3), $day(1)]));
+    ok(Exporter::preview($e) === []);
+});
+test('dışa aktarım kaydı değiştirilemez ve silinemez', function () use ($code) {
+    throws(fn () => Db::exec('UPDATE exports SET authority = ? WHERE code = ?', ['x', $code]), 'değiştirilemez');
+    throws(fn () => Db::exec('DELETE FROM exports WHERE code = ?', [$code]), 'silinemez');
+});
+test('değiştirilmiş mühürlü dosya pakete konmaz', function () use ($ex, $op, $s1) {
+    $p = Store::archivePath($s1['file_path']);
+    chmod($p, 0640);
+    $o = file_get_contents($p);
+    file_put_contents($p, $o . 'x');
+    try {
+        throws(fn () => Exporter::create($ex(), $op['id']), 'değişmiş');
+    } finally {
+        file_put_contents($p, $o);
+    }
+});
+
+echo "\nUyarılar ve panel\n";
+test('sessiz kaynak için bir kez uyarı gider', function () use ($dh) {
+    Db::exec('UPDATE sources SET last_seen_at = NOW() - INTERVAL 10 HOUR WHERE id = ?', [$dh]);
+    $n = Notify::silentSources();
+    ok($n >= 1 && (int) Db::value("SELECT COUNT(*) FROM mail_log WHERE kind = 'silent' AND ref = ?", [(string) $dh]) === 2);
+    ok(Notify::silentSources() === 0, 'ikinci kez uyarı gitti');
+    ok(Status::checks()['sources'][0] === 'crit');
+    Db::exec('UPDATE sources SET last_seen_at = NOW() WHERE id = ?', [$dh]);
+    ok(Notify::silentSources() === 0);
+});
+test('zamanlayıcı çalışması kaydedilir, kilit varken ikinci kopya atlanır', function () {
+    $r = Sealer::run();
+    ok(empty($r['skipped']) && Db::value('SELECT finished_at FROM job_runs ORDER BY id DESC LIMIT 1') !== null);
+    ok(Status::checks()['job'][0] !== 'crit');
+    $lock = fopen(Store::dir('state') . '/run.lock', 'c');
+    flock($lock, LOCK_EX);
+    $r2 = Sealer::run();
+    flock($lock, LOCK_UN);
+    ok(!empty($r2['skipped']), 'kilit varken ikinci çalışma atlanmadı');
+});
+test('takvim: mühürlü, kayıt yok ve bugün', function () use ($fw, $dh, $day) {
+    $c = Sources::calendar($fw, 5);
+    ok($c[$day(3)] === 'sealed' && $c[$day(0)] === 'today' && $c[$day(4)] === 'none', json_encode($c));
+});
+
+echo "\nSayfalar\n";
+$routes = require __DIR__ . '/../src/routes.php';
+foreach (glob(__DIR__ . '/../src/routes/*.php') as $file) {
+    $routes = array_merge($routes, require $file);
+}
+$get = static function (string $path) use ($routes): string {
+    foreach ($routes as [$m, $pattern, $handler]) {
+        if ($m === 'GET' && preg_match('#^' . $pattern . '$#u', $path, $match)) {
+            return (string) $handler(...array_filter($match, 'is_string', ARRAY_FILTER_USE_KEY));
+        }
+    }
+    throw new \RuntimeException("Yol yok: $path");
+};
+Auth::actAs($admin);
+$vr = (int) Db::value('SELECT MAX(id) FROM verify_runs');
+$vrFail = (int) Db::value('SELECT MIN(run_id) FROM verify_failures');
+$pages = ['/', '/sources', '/sources/new', "/sources/$fw", "/sources/$fw/edit", '/seals', "/seals?source=$fw", '/seals?stamp=missing',
+    '/seals?month=' . substr($today, 0, 7), "/seals/{$s3['id']}", '/verify', "/verify/$vr", "/verify/$vrFail", '/exports', '/exports/new',
+    "/exports/$code", '/howto', '/users', '/settings', '/audit', '/me/security'];
+foreach ($pages as $p) {
+    test("GET $p", function () use ($get, $p) {
+        [$path, $q] = array_pad(explode('?', $p, 2), 2, '');
+        $_GET = [];
+        parse_str($q, $_GET);
+        $html = $get($path);
+        ok(str_contains($html, '</html>') && !str_contains($html, 'Warning:') && !str_contains($html, 'Deprecated:'), 'sayfa eksik ya da uyarı içeriyor');
+    });
+}
+$_GET = [];
+test('panelde kontrol listesi ve takvim', function () use ($get) {
+    $h = $get('/');
+    ok(str_contains($h, 'status-list') && str_contains($h, 'd-sealed') && str_contains($h, 'Zamanlayıcı'));
+});
+test('dışa aktarım sayfası eşleşen satırları gösterir', fn () => ok(str_contains($get("/exports/$code"), '10.10.5.23')));
+test('kaydedilmiş satırlarda HTML kaçışlanır', function () use ($get, $put, $day) {
+    $put('10.0.0.7', $day(1), ['<script>alert(1)</script> 10.10.5.23']);
+    Sealer::seal(null, 0);
+    $c = Exporter::create(['authority' => 'X', 'letter_no' => '1', 'letter_date' => $day(0), 'date_from' => $day(1), 'date_to' => $day(1),
+        'sources' => [(int) Db::value("SELECT id FROM sources WHERE host = '10.0.0.7'")], 'filter_text' => '10.10.5.23'], Auth::id());
+    $h = $get("/exports/$c");
+    ok(str_contains($h, '&lt;script&gt;') && !str_contains($h, '<script>alert'));
+});
+Auth::actAs($viewer);
+test('izleyici dışa aktarım sayfasını açamaz', fn () => throws(fn () => $get('/exports')));
+test('izleyici yönetim sayfalarını açamaz', fn () => throws(fn () => $get('/users')));
+test('izleyici kayıt dosyasını indiremez', fn () => throws(fn () => $get("/seals/{$s3['id']}/file")));
+test('izleyici mühür ayrıntısını görebilir', fn () => ok(str_contains($get("/seals/{$s3['id']}"), $s3['sha256'])));
+
+echo "\n" . ($failed ? "\033[31m$failed başarısız\033[0m, " : '') . "$passed başarılı\n";
+exit($failed ? 1 : 0);

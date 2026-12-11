@@ -1,0 +1,270 @@
+<?php
+declare(strict_types=1);
+
+namespace Damga;
+
+/**
+ * Zamanlayıcının işi (bin/run.php, 10 dakikada bir, damga-seal kullanıcısıyla):
+ *
+ *   1. scan()   spool'daki kaynakları tanır, son log zamanını günceller.
+ *   2. seal()   kapanmış günleri sıkıştırır, özetler, zincire ekler.
+ *   3. stamp()  damgası olmayan mühürler için zaman damgası alır.
+ *   4. purge()  saklama süresi dolan dosyaları siler (kaydı kalır).
+ */
+final class Sealer
+{
+    /** Bir dosyanın kapanmış sayılması için son yazmadan bu yana geçmesi gereken süre. */
+    public const SETTLE_SECONDS = 600;
+
+    public const ZERO = '0000000000000000000000000000000000000000000000000000000000000000';
+
+    /**
+     * Bugünün tarihi. Hem uygulamanın saat dilimine (Europe/Istanbul) hem
+     * sistemin saat dilimine göre bakılır ve küçüğü alınır: rsyslog gün
+     * dosyasını sistem saatine göre açar; dilimler farklıysa henüz yazılan
+     * bir dosya erken mühürlenmesin.
+     */
+    public static function today(): string
+    {
+        $app = date('Y-m-d');
+        $tz = is_readable('/etc/timezone') ? trim((string) file_get_contents('/etc/timezone')) : '';
+        if ($tz !== '' && in_array($tz, \DateTimeZone::listIdentifiers(), true)) {
+            $sys = (new \DateTimeImmutable('now', new \DateTimeZone($tz)))->format('Y-m-d');
+            return min($app, $sys);
+        }
+        return $app;
+    }
+
+    /** Kaynak klasörlerini tarar. Tanımsız IP'den gelen log için kaynak açar. @return int yeni kaynak sayısı */
+    public static function scan(?string $today = null): int
+    {
+        $today ??= self::today();
+        $new = 0;
+        foreach (self::spoolHosts() as $host => $dir) {
+            $src = Db::one('SELECT id FROM sources WHERE host = ?', [$host]);
+            if (!$src) {
+                Db::insert('INSERT INTO sources (host, name, kind, auto_registered) VALUES (?, ?, ?, 1)', [$host, $host, 'other']);
+                Audit::log('source.auto', 'source', $host, ['host' => $host]);
+                $new++;
+            }
+            $last = 0;
+            foreach (glob("$dir/*.log") ?: [] as $f) {
+                $last = max($last, (int) filemtime($f));
+            }
+            $todayFile = "$dir/$today.log";
+            Db::exec('UPDATE sources SET last_seen_at = GREATEST(COALESCE(last_seen_at, FROM_UNIXTIME(0)), FROM_UNIXTIME(?)), today_bytes = ? WHERE host = ?',
+                [$last, is_file($todayFile) ? (int) filesize($todayFile) : 0, $host]);
+        }
+        return $new;
+    }
+
+    /** @return array<string,string> host → spool dizini */
+    public static function spoolHosts(): array
+    {
+        $out = [];
+        foreach (glob(Store::dir('spool') . '/*', GLOB_ONLYDIR) ?: [] as $d) {
+            $host = basename($d);
+            if (filter_var($host, FILTER_VALIDATE_IP)) {
+                $out[$host] = $d;
+            }
+        }
+        ksort($out);
+        return $out;
+    }
+
+    /**
+     * Kapanmış günleri mühürler. $settle: son yazmadan bu yana beklenecek
+     * saniye (testlerde 0). @return int mühür sayısı
+     */
+    public static function seal(?string $today = null, int $settle = self::SETTLE_SECONDS, array &$errors = []): int
+    {
+        $today ??= self::today();
+        $n = 0;
+        foreach (self::spoolHosts() as $host => $dir) {
+            $files = glob("$dir/*.log") ?: [];
+            sort($files);
+            foreach ($files as $f) {
+                if (!preg_match('/^(\d{4}-\d{2}-\d{2})\.log$/', basename($f), $m) || !is_date($m[1])) {
+                    continue;
+                }
+                $day = $m[1];
+                if ($day >= $today || filemtime($f) > time() - $settle) {
+                    continue;
+                }
+                try {
+                    self::sealFile($host, $day, $f);
+                    $n++;
+                } catch (\Throwable $e) {
+                    $errors[] = "$host $day: " . $e->getMessage();
+                }
+            }
+        }
+        return $n;
+    }
+
+    /** Tek bir gün dosyasını mühürler. @return int mühür id */
+    public static function sealFile(string $host, string $day, string $file): int
+    {
+        $src = Db::one('SELECT id FROM sources WHERE host = ?', [$host]);
+        if (!$src) {
+            Db::insert('INSERT INTO sources (host, name, kind, auto_registered) VALUES (?, ?, ?, 1)', [$host, $host, 'other']);
+            $src = Db::one('SELECT id FROM sources WHERE host = ?', [$host]);
+        }
+        $sid = (int) $src['id'];
+        $part = (int) Db::value('SELECT COALESCE(MAX(part), 0) + 1 FROM seals WHERE source_id = ? AND day = ?', [$sid, $day]);
+        $rel = sprintf('%s/%s/%s-%d.log.gz', $host, substr($day, 0, 4), $day, $part);
+        $dest = Store::archivePath($rel);
+        Store::ensure(dirname($dest));
+        if (file_exists($dest)) {
+            throw new \RuntimeException("Arşivde aynı adlı dosya var: $rel");
+        }
+
+        // Sıkıştır ve say.
+        $tmp = $dest . '.part';
+        $in = fopen($file, 'rb');
+        $out = gzopen($tmp, 'wb9');
+        if (!$in || !$out) {
+            throw new \RuntimeException("Dosya açılamadı: $file");
+        }
+        $lines = 0;
+        $raw = 0;
+        while (($line = fgets($in)) !== false) {
+            $raw += strlen($line);
+            $lines++;
+            gzwrite($out, $line);
+        }
+        fclose($in);
+        gzclose($out);
+        rename($tmp, $dest);
+        @chmod($dest, 0440);
+        $sha = hash_file('sha256', $dest);
+
+        try {
+            $id = Db::tx(static function () use ($sid, $day, $part, $rel, $raw, $dest, $lines, $sha) {
+                $prev = (string) (Db::value('SELECT chain FROM seals WHERE source_id = ? ORDER BY id DESC LIMIT 1 FOR UPDATE', [$sid]) ?: self::ZERO);
+                return Db::insert(
+                    'INSERT INTO seals (source_id, day, part, file_path, raw_bytes, gz_bytes, line_count, sha256, prev_chain, chain)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    [$sid, $day, $part, $rel, $raw, filesize($dest), $lines, $sha, $prev, self::chain($prev, $sid, $day, $part, $sha)]
+                );
+            });
+        } catch (\Throwable $e) {
+            @chmod($dest, 0640);
+            @unlink($dest);
+            throw $e;
+        }
+        Db::exec('UPDATE sources SET last_seen_at = GREATEST(COALESCE(last_seen_at, FROM_UNIXTIME(0)), FROM_UNIXTIME(?)) WHERE id = ?',
+            [(int) filemtime($file), $sid]);
+        if (!@unlink($file)) {
+            error_log("[damga] mühürlenen spool dosyası silinemedi: $file");
+        }
+        return $id;
+    }
+
+    public static function chain(string $prev, int $sourceId, string $day, int $part, string $sha): string
+    {
+        return hash('sha256', "$prev|$sourceId|$day|$part|$sha");
+    }
+
+    /** Damgası olmayan mühürler için zaman damgası alır. @return int alınan damga */
+    public static function stamp(int $limit = 500, array &$errors = []): int
+    {
+        if (Tsa::mode() === 'off') {
+            return 0;
+        }
+        $rows = Db::all(
+            'SELECT s.* FROM seals s LEFT JOIN stamps t ON t.seal_id = s.id LEFT JOIN purges p ON p.seal_id = s.id
+              WHERE t.id IS NULL AND p.id IS NULL ORDER BY s.id LIMIT ' . $limit
+        );
+        $n = 0;
+        foreach ($rows as $s) {
+            $tokRel = Store::tokenRel($s['file_path']);
+            $tok = Store::archivePath($tokRel);
+            try {
+                if (is_file($tok)) {
+                    throw new \RuntimeException("Damga dosyası zaten var: $tokRel");
+                }
+                $info = Tsa::stamp($s['sha256'], $tok);
+                Db::insert('INSERT INTO stamps (seal_id, mode, tsa_name, gen_time, serial, token_path, token_sha256) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                    [$s['id'], Tsa::mode(), mb_substr(Tsa::name(), 0, 255), $info['gen_time'], mb_substr($info['serial'], 0, 80), $tokRel, hash_file('sha256', $tok)]);
+                $n++;
+            } catch (\Throwable $e) {
+                $msg = mb_substr($e->getMessage(), 0, 500);
+                Db::insert('INSERT INTO stamp_failures (seal_id, error) VALUES (?, ?)', [$s['id'], $msg]);
+                $errors[] = "damga #{$s['id']}: $msg";
+                // Sunucuya ulaşılamıyorsa diğerlerini denemenin anlamı yok.
+                if (Tsa::mode() === 'rfc3161') {
+                    break;
+                }
+            }
+        }
+        return $n;
+    }
+
+    public static function retentionDays(): int
+    {
+        return max(730, (int) setting('retention_days', '730'));
+    }
+
+    /** Saklama süresi dolan günlerin dosyalarını siler. @return int silinen gün */
+    public static function purge(?string $today = null, array &$errors = []): int
+    {
+        $today ??= self::today();
+        $limit = (new \DateTimeImmutable($today))->modify('-' . self::retentionDays() . ' days')->format('Y-m-d');
+        $rows = Db::all('SELECT s.id, s.file_path FROM seals s LEFT JOIN purges p ON p.seal_id = s.id
+                          WHERE p.id IS NULL AND s.day < ? ORDER BY s.id', [$limit]);
+        $n = 0;
+        foreach ($rows as $s) {
+            try {
+                Db::insert('INSERT INTO purges (seal_id, retention_days) VALUES (?, 0)', [$s['id']]);
+                foreach ([$s['file_path'], Store::tokenRel($s['file_path'])] as $rel) {
+                    $p = Store::archivePath($rel);
+                    if (is_file($p)) {
+                        @chmod($p, 0640);
+                        if (!unlink($p)) {
+                            $errors[] = "silinemedi: $rel";
+                        }
+                    }
+                }
+                $n++;
+            } catch (\Throwable $e) {
+                $errors[] = "saklama #{$s['id']}: " . (Db::ruleViolation($e) ?? $e->getMessage());
+            }
+        }
+        return $n;
+    }
+
+    /** Zamanlayıcının tam çalışması. Aynı anda ikinci kopya çalışmaz. */
+    public static function run(): array
+    {
+        Store::ensure(Store::dir('state'));
+        $lock = fopen(Store::dir('state') . '/run.lock', 'c');
+        if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
+            return ['skipped' => true];
+        }
+        $jid = Db::insert('INSERT INTO job_runs (started_at) VALUES (NOW())');
+        $errors = [];
+        $r = ['new_sources' => 0, 'sealed' => 0, 'stamped' => 0, 'purged' => 0, 'verified' => 0];
+        $step = static function (string $name, callable $fn) use (&$errors) {
+            try {
+                return $fn();
+            } catch (\Throwable $e) {
+                $errors[] = "$name: " . $e->getMessage();
+                return 0;
+            }
+        };
+        $r['new_sources'] = $step('tarama', static fn () => self::scan());
+        $r['sealed'] = $step('mühür', static function () use (&$errors) { return self::seal(null, self::SETTLE_SECONDS, $errors); });
+        $r['stamped'] = $step('damga', static function () use (&$errors) { return self::stamp(500, $errors); });
+        $r['purged'] = $step('saklama', static function () use (&$errors) { return self::purge(null, $errors); });
+        $r['verified'] = $step('doğrulama', static fn () => Verifier::runDue());
+        $step('bildirim', static fn () => Notify::all());
+        Db::exec('UPDATE job_runs SET finished_at = NOW(), sealed = ?, stamped = ?, purged = ?, errors = ? WHERE id = ?',
+            [$r['sealed'], $r['stamped'], $r['purged'], $errors ? mb_substr(implode("\n", $errors), 0, 60000) : null, $jid]);
+        if ($errors) {
+            $step('bildirim', static fn () => Notify::jobErrors($errors));
+        }
+        flock($lock, LOCK_UN);
+        return $r + ['errors' => $errors];
+    }
+}

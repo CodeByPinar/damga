@@ -1,0 +1,10 @@
+[Unit]
+Description=Damga - her gece 03:15'te yedek
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 Europe/Istanbul
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

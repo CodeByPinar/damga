@@ -1,0 +1,22 @@
+[Unit]
+Description=Damga - kayitlari muhurle, zaman damgasi al, dogrula
+After=mariadb.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=damga-seal
+Group=damga-seal
+SupplementaryGroups=damga
+UMask=0027
+# rsyslog dosyaları 0640 açar (sistem umask'ı); mühürlenen günün dosyası
+# silinebilsin diye grup yazma izni verilir. "+" bu satırı root olarak çalıştırır.
+ExecStartPre=+/usr/bin/chmod -R g+rwX /var/lib/damga/spool
+ExecStart=/usr/bin/php /opt/damga/bin/run.php
+Nice=5
+IOSchedulingClass=best-effort
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/damga/spool /var/lib/damga/archive /var/lib/damga/state
+ProtectHome=yes
+PrivateTmp=yes

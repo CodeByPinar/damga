@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: Lint + entegrasyon testleri (MariaDB 10.11)
+    runs-on: ubuntu-24.04
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: damga_test
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - name: PHP eklentileri
+        run: php -m | grep -qi zip || sudo apt-get install -y -qq php8.3-zip
+      - name: PHP sözdizimi
+        run: find src bin public templates tests -name '*.php' -print0 | xargs -0 -n1 php -l > /dev/null
+      - name: Test hesapları (uygulama hesabı TRIGGER/DROP yetkisiz)
+        run: |
+          mysql -h127.0.0.1 -uroot -proot <<'SQL'
+          CREATE USER 'damga_test_migrate'@'%' IDENTIFIED BY 'migrate-test-pass';
+          GRANT CREATE, ALTER, DROP, INDEX, REFERENCES, TRIGGER, SELECT, INSERT, UPDATE, DELETE ON damga_test.* TO 'damga_test_migrate'@'%';
+          CREATE USER 'damga_test_app'@'%' IDENTIFIED BY 'app-test-pass';
+          GRANT SELECT, INSERT, UPDATE, DELETE ON damga_test.* TO 'damga_test_app'@'%';
+          SQL
+      - name: Testler
+        run: DAMGA_CONFIG=tests/config.test.php php tests/run.php
+
+  install:
+    name: install.sh — temiz Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Önceden kurulu MySQL'i kaldır (runner imajında var)
+        run: |
+          sudo systemctl stop mysql || true
+          sudo apt-get purge -y -qq 'mysql-*' >/dev/null
+          sudo rm -rf /var/lib/mysql /etc/mysql
+      - name: Kurulum (demo verisiyle)
+        run: sudo ./deploy/install.sh --domain localhost --demo --no-firewall
+      - name: İkinci çalıştırma (idempotent)
+        run: sudo ./deploy/install.sh --domain localhost --no-firewall
+      - name: Duman testi
+        run: |
+          curl -fsSk https://localhost/login | grep -q 'Damga'
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/bootstrap.php)" = 404
+          for p in / /sources /seals /verify /exports /howto /settings; do
+            test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost$p)" = 303
+          done
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/assets/app.css)" = 200
+          # Demo: mühürler ve zaman damgaları oluştu, doğrulama sağlam.
+          test "$(sudo mariadb -N -B -e 'SELECT COUNT(*) FROM damga.seals')" -gt 100
+          test "$(sudo mariadb -N -B -e 'SELECT COUNT(*) FROM damga.seals s LEFT JOIN damga.stamps t ON t.seal_id = s.id WHERE t.id IS NULL')" = 0
+          test "$(sudo mariadb -N -B -e "SELECT failed FROM damga.verify_runs WHERE status = 'done' ORDER BY id DESC LIMIT 1")" = 0
+          # Arşiv web kullanıcısınca okunur ama yazılamaz.
+          f="$(sudo find /var/lib/damga/archive -name '*.log.gz' | head -1)"
+          sudo -u damga test -r "$f"
+          ! sudo -u damga test -w "$f"
+          ! sudo -u damga test -r /etc/damga/tsa/tsa.key
+          # Syslog: gönderilen kayıt spool'a düşer.
+          logger -n 127.0.0.1 -P 514 -d "damga-ci-deneme"
+          sleep 2
+          sudo grep -rq damga-ci-deneme /var/lib/damga/spool/127.0.0.1/
+          sudo systemctl start damga-run.service
+          sudo systemctl list-timers 'damga-*' --no-pager
+          test "$(sudo mariadb -N -B -e "SELECT COUNT(*) FROM damga.sources WHERE host = '127.0.0.1'")" = 1
+          sudo systemctl start damga-backup.service
+          sudo sh -c 'ls /var/backups/damga/*/SHA256SUMS'

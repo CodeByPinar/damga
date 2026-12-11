@@ -1,0 +1,478 @@
+<div align="center">
+
+# Damga
+
+**5651 erişim kayıtlarını toplama, mühürleme ve saklama aracı**
+
+Syslog ile toplama · Günlük SHA-256 mühür ve zincir · RFC 3161 zaman damgası · Düzenli doğrulama · Talep üzerine paket
+
+[![CI](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml) ![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.1.0-4338ca) ![PHP](https://img.shields.io/badge/PHP-8.3-777bb4?logo=php&logoColor=white) ![MariaDB](https://img.shields.io/badge/MariaDB-10.11-003545?logo=mariadb&logoColor=white) ![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04_LTS-e95420?logo=ubuntu&logoColor=white) [![Lisans](https://img.shields.io/badge/lisans-MIT-4338ca)](LICENSE)
+
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/panel-dark.png">
+  <img src="docs/screenshots/panel-light.png" alt="Damga paneli: kaynakların son 30 günü ve durum listesi">
+</picture>
+
+<sub>Panel: her kaynağın son 30 günü ve durum listesi. Görüntüler GitHub temanıza göre açık ya da koyu gelir.</sub>
+
+</div>
+
+<br>
+
+İnternet erişimi sağlayan işletmeler (otel, kafe, okul, hastane, ofis misafir ağı) 5651 sayılı Kanun ve İnternet Toplu Kullanım Sağlayıcıları Hakkında Yönetmelik gereği iç IP dağıtım kayıtlarını saklamak ve bu kayıtların değiştirilmediğini gösterebilmek zorundadır. Bu ihtiyaç çoğunlukla ücretli kutu ürünlerle karşılanıyor.
+
+Damga, güvenlik duvarı, DHCP sunucusu ve hotspot cihazlarının syslog kayıtlarını bir Ubuntu sunucusunda toplar. Her günün kaydını gün kapanınca sıkıştırır, SHA-256 ile özetler, bir önceki güne zincirler ve zaman damgası alır. Arşivi düzenli olarak doğrular, saklama süresi dolanları siler ve yetkili makam talep ettiğinde IP ya da MAC adresiyle süzülmüş, bağımsız doğrulanabilir bir paket hazırlar.
+
+PHP 8.3 + MariaDB + rsyslog ile yazıldı. Framework, Composer bağımlılığı ve CDN yok. Ubuntu Server 24.04 üzerinde tek komutla kurulur.
+
+> Damga hukuki görüş yerine geçmez. Saklama süresi, zaman damgasının türü ve kayıtların içeriği için kurumunuzun hukuk birimiyle ve cihaz üreticinizle teyit edin.
+
+## İçindekiler
+
+- [Nasıl çalışır](#nasıl-çalışır)
+- [Ne yapar](#ne-yapar)
+- [Ekranlar](#ekranlar)
+- [Kurulum](#kurulum)
+- [Cihazları bağlama](#cihazları-bağlama)
+- [Zaman damgası](#zaman-damgası)
+- [Talep karşılama](#talep-karşılama)
+- [Demo](#demo)
+- [Yedek ve geri dönüş](#yedek-ve-geri-dönüş)
+- [Sorun giderme](#sorun-giderme)
+- [Testler](#testler)
+- [Güvenlik](#güvenlik)
+- [Sınırlar](#sınırlar)
+
+## Nasıl çalışır
+
+```text
+ Güvenlik duvarı ─┐
+ DHCP sunucusu  ──┼── syslog (UDP/TCP 514) ──► rsyslog ──► /var/lib/damga/spool/<ip>/<gün>.log
+ Hotspot        ──┘                                              │
+                                                                 │  damga-run.timer (10 dakikada bir)
+                                                                 ▼
+                   gün kapandı mı? ──► gzip ──► SHA-256 ──► zincir ──► RFC 3161 zaman damgası
+                                                                 │
+                                                                 ▼
+                         /var/lib/damga/archive/<ip>/<yıl>/<gün>-1.log.gz  (salt okunur)
+                         /var/lib/damga/archive/<ip>/<yıl>/<gün>-1.tsr     (zaman damgası)
+```
+
+1. **Toplama.** rsyslog, cihazlardan gelen kayıtları gönderen IP adresine göre günlük dosyalara yazar. Her satıra alınma zamanı ve gönderen adres eklenir. Tanımlanmamış bir adresten kayıt gelirse kaybolmasın diye kaynak kendiliğinden açılır ve panelde işaretlenir.
+2. **Mühür.** Gün bitip dosyaya 10 dakika yazılmayınca dosya sıkıştırılır ve SHA-256 özeti alınır. Zincir değeri hesaplanır: `SHA-256(önceki zincir | kaynak no | gün | parça | dosya özeti)`. Aradan bir gün silinir ya da bir dosya değiştirilirse sonraki günlerin zinciri tutmaz. Zincir veritabanında tetikleyiciyle yeniden hesaplanır; tutmayan kayıt eklenemez.
+3. **Zaman damgası.** Dosya özeti için RFC 3161 zaman damgası alınır ve dosyanın yanına `.tsr` olarak konur. Sağlayıcıya ulaşılamazsa mühür yine atılır, damga bir sonraki çalışmada alınır.
+4. **Doğrulama.** Varsayılan olarak 7 günde bir her dosya yeniden özetlenir, zincir baştan hesaplanır ve zaman damgaları `openssl ts -verify` ile doğrulanır. Sorun bulunursa ekibe e-posta gider.
+5. **Saklama.** Saklama süresi (varsayılan 730 gün) dolan günlerin dosyaları silinir; mühür kaydı ve özetler zincirin devamı için kalır. Veritabanı süresi dolmamış bir günün silinmesine ve 730 günden kısa saklama süresine izin vermez.
+
+## Ne yapar
+
+| Modül | Kapsam |
+|---|---|
+| **Kaynaklar** | Syslog gönderen cihazlar: ad, IP, tür (güvenlik duvarı, DHCP, hotspot), yer. Son kayıt zamanı, bugünkü boyut, son 60 günün takvimi. Belirlenen süre (varsayılan 6 saat) kayıt gelmezse e-posta. |
+| **Mühürlü günler** | Her kaynağın her günü: satır sayısı, boyut, SHA-256, önceki zincir, zincir, zaman damgası zamanı ve seri numarası. Kayıt dosyasını ve `.tsr` dosyasını indirme. |
+| **Doğrulama** | Periyodik ve elle başlatılan doğrulama; dosya yok, dosya değişmiş, zincir kopuk, damga dosyası değişmiş, damga doğrulanamadı bulguları. Değiştirilemez sonuç geçmişi. |
+| **Dışa aktarım** | Talep eden makam, yazı sayısı ve tarihiyle kayıt paketi. IP adresi tam sınırla, MAC adresi ayraçtan bağımsız aranır. Paket: eşleşen satırlar, mühürlü gün dosyaları, zaman damgaları, kök sertifika, `SHA256SUMS`, doğrulama adımları. |
+| **Rehber** | pfSense / OPNsense, MikroTik, FortiGate, Linux ve Windows DHCP (NXLog) için syslog ayarları, sunucunun kendi adresi ve portuyla. |
+| **Yönetim** | Roller (yönetici, operatör, izleyici), TOTP ile iki adımlı doğrulama, değiştirilemez denetim izi, zamanlayıcı geçmişi, e-posta ayarı. |
+
+Kurallar veritabanı tetikleyicilerinde uygulanır. Uygulama katmanı atlatılsa da şunlar yapılamaz:
+
+- Zinciri tutmayan ya da bir önceki günü atlayan mühür eklemek
+- Mühür, zaman damgası, doğrulama sonucu, saklama silme ve dışa aktarım kayıtlarını değiştirmek veya silmek
+- Saklama süresi dolmamış bir günü silmek, saklama süresini 730 günün altına indirmek
+- Talep eden makam ve yazı sayısı olmadan dışa aktarım kaydı açmak
+- Mühürlü günü olan kaynağı silmek ya da IP adresini değiştirmek
+
+## Ekranlar
+
+### Kaynaklar
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/kaynaklar-dark.png">
+  <img src="docs/screenshots/kaynaklar-light.png" alt="Kaynaklar listesi">
+</picture>
+
+Sessiz kaynak kırmızı satırla, tanımlanmamış kaynak "Tanımsız" etiketiyle görünür.
+
+<details>
+<summary>Kaynak ayrıntısı</summary>
+<br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/kaynak-dark.png">
+  <img src="docs/screenshots/kaynak-light.png" alt="Kaynak ayrıntısı: son 60 günün takvimi ve mühürlü günler">
+</picture>
+</details>
+
+<details>
+<summary>Tanımlanmamış kaynak</summary>
+<br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/kaynak-tanimsiz-dark.png">
+  <img src="docs/screenshots/kaynak-tanimsiz-light.png" alt="Kendiliğinden eklenen, tanımlanmamış kaynak">
+</picture>
+</details>
+
+### Mühürlü günler
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/muhurler-dark.png">
+  <img src="docs/screenshots/muhurler-light.png" alt="Mühürlü günler listesi">
+</picture>
+
+<details>
+<summary>Bir günün mührü ve zaman damgası</summary>
+<br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/muhur-dark.png">
+  <img src="docs/screenshots/muhur-light.png" alt="Mühür ayrıntısı: SHA-256, önceki zincir, zincir, zaman damgası">
+</picture>
+</details>
+
+### Doğrulama
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dogrulama-dark.png">
+  <img src="docs/screenshots/dogrulama-light.png" alt="Doğrulama geçmişi">
+</picture>
+
+<details>
+<summary>Doğrulama sonucu</summary>
+<br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dogrulama-sonuc-dark.png">
+  <img src="docs/screenshots/dogrulama-sonuc-light.png" alt="Doğrulama sonucu">
+</picture>
+</details>
+
+### Dışa aktarım
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/paket-dark.png">
+  <img src="docs/screenshots/paket-light.png" alt="Dışa aktarım paketi: talep bilgisi, süzgeç ve eşleşen satırlar">
+</picture>
+
+<details>
+<summary>Talep listesi ve yeni dışa aktarım</summary>
+<br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/disa-aktarim-dark.png">
+  <img src="docs/screenshots/disa-aktarim-light.png" alt="Dışa aktarım listesi">
+</picture>
+<br><br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/disa-aktarim-ekle-dark.png">
+  <img src="docs/screenshots/disa-aktarim-ekle-light.png" alt="Yeni dışa aktarım formu">
+</picture>
+</details>
+
+### Rehber ve ayarlar
+
+<details>
+<summary>Cihazları bağlama rehberi</summary>
+<br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/rehber-dark.png">
+  <img src="docs/screenshots/rehber-light.png" alt="Cihazları bağlama rehberi">
+</picture>
+</details>
+
+<details>
+<summary>Ayarlar: süreler, zaman damgası, zamanlayıcı, e-posta</summary>
+<br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ayarlar-dark.png">
+  <img src="docs/screenshots/ayarlar-light.png" alt="Ayarlar">
+</picture>
+</details>
+
+<details>
+<summary>Giriş</summary>
+<br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/giris-dark.png">
+  <img src="docs/screenshots/giris-light.png" alt="Giriş ekranı">
+</picture>
+</details>
+
+## Kurulum
+
+### Gereksinimler
+
+| | En az | Önerilen |
+|---|---|---|
+| İşletim sistemi | Ubuntu Server 24.04 LTS (64 bit) | Aynı, güncel yamalarla |
+| İşlemci | 1 vCPU | 2 vCPU |
+| Bellek | 1 GB | 2 GB |
+| Disk | 20 GB | Günlük sıkıştırılmış kayıt boyutu × 730 + %30 |
+| Ağ | Cihazlardan UDP/TCP 514'e erişim | Sabit IP |
+| Saat | NTP ile eşitlenmiş | Saat dilimi Europe/Istanbul |
+
+Disk hesabı için: sıkıştırılmış kayıtlar genellikle ham boyutun %10–15'i kadardır. Günde 1 GB ham kayıt üreten bir ağ için iki yılda yaklaşık 75–110 GB gerekir.
+
+### 1. Sunucuyu hazırlama
+
+Ubuntu Server 24.04 kurun, SSH'yi açın ve sistemi güncelleyin:
+
+```bash
+sudo apt-get update && sudo apt-get -y upgrade
+sudo timedatectl set-timezone Europe/Istanbul
+timedatectl    # "System clock synchronized: yes" görünmeli
+```
+
+Günlük dosyalar sunucu saatine göre açılır. Saat dilimi Türkiye değilse gün sınırı UTC'ye göre olur; betik bunu uyarır.
+
+VirtualBox'ta NAT kullanıyorsanız HTTPS, SSH ve syslog için port yönlendirmesi ekleyin:
+
+```powershell
+VBoxManage modifyvm "Damga-Server" --natpf1 "https,tcp,127.0.0.1,8443,,443"
+VBoxManage modifyvm "Damga-Server" --natpf1 "ssh,tcp,127.0.0.1,2222,,22"
+VBoxManage modifyvm "Damga-Server" --natpf1 "syslog,udp,,514,,514"
+```
+
+Gerçek kullanımda köprü (bridged) bağdaştırıcı ve sabit IP önerilir: cihazlar sunucuya doğrudan ulaşmalı ve sunucu cihazların gerçek adreslerini görmelidir.
+
+### 2. Damga'yı kurma
+
+```bash
+sudo apt-get install -y git
+git clone https://github.com/CodeByPinar/damga.git
+cd damga
+sudo ./deploy/install.sh --domain damga.kurum.local --admin-email ben@kurum.local \
+     --org "Kurum A.Ş." --syslog-from 10.0.0.0/8
+```
+
+**Betik seçenekleri**
+
+| Seçenek | Açıklama |
+|---|---|
+| `--domain AD` | Nginx'in yanıt vereceği ad ve sertifikadaki ad. Varsayılan: sunucunun adı |
+| `--admin-email E` | İlk yöneticinin e-postası (yalnızca ilk kurulumda) |
+| `--admin-name "AD"` | İlk yöneticinin adı. Varsayılan: `Yönetici` |
+| `--org "KURUM"` | Yerel zaman damgası sertifikasındaki kurum adı |
+| `--syslog-port N` | Syslog portu, UDP ve TCP. Varsayılan: 514 |
+| `--syslog-from CIDR` | UFW'de syslog portunu yalnızca bu ağa açar. Verilmezse herkese açılır ve betik uyarır |
+| `--demo` | Yönetici yerine hayali "Örnek Otelcilik A.Ş." verisini yükler |
+| `--no-tls` | Sertifika üretmez, yalnızca HTTP |
+| `--no-firewall` | UFW'ye dokunmaz |
+
+**Betiğin yaptıkları**
+
+1. Nginx, PHP-FPM 8.3 (`mysql`, `mbstring`, `intl`, `xml`, `zip`), MariaDB ve rsyslog'u Ubuntu depolarından kurar.
+2. İki sistem kullanıcısı açar:
+   - `damga`: web uygulaması. Arşivi okur, **yazamaz**; zaman damgası anahtarını okuyamaz.
+   - `damga-seal`: zamanlayıcı. Arşive yazar ve zaman damgası anahtarını okur.
+3. Kodu `root` sahipliğinde `/opt/damga`'ya kopyalar.
+4. Kurum içi zaman damgası sertifikasını üretir (`/etc/damga/tsa`, yalnızca `damga-seal` okuyabilir). Kök sertifikanın açık kopyası `/etc/damga/tsa-ca.crt`.
+5. Biri migration, biri uygulama için iki veritabanı hesabı açar; parolaları `/etc/damga/config.php` dosyasına yazar. Uygulama hesabının `TRIGGER`, `DROP`, `ALTER` yetkisi yoktur.
+6. rsyslog'a `/etc/rsyslog.d/30-damga.conf` ekler: UDP ve TCP 514'ü dinler, gelen kaydı `/var/lib/damga/spool/<ip>/<gün>.log` dosyasına yazar. Ubuntu'nun rsyslog AppArmor profiline bu dizin için izin ekler.
+7. `damga` kullanıcısıyla çalışan PHP-FPM havuzunu ve Nginx sitesini kurar; kendinden imzalı TLS sertifikası üretir.
+8. `damga-run.timer` (10 dakikada bir: mühür, damga, saklama, doğrulama, uyarılar) ve `damga-backup.timer` (gece veritabanı yedeği) zamanlayıcılarını açar.
+9. UFW'de SSH, HTTP, HTTPS ve syslog portuna izin verir.
+10. İlk yöneticiyi açar ve geçici parolasını ekrana bir kez yazar.
+
+### 3. İlk giriş ve ayarlar
+
+`https://damga.kurum.local` adresine gidin, geçici parolayla girin ve **Ayarlar**'da:
+
+- Kurumun unvanını, adresini ve sorumlu kişiyi girin (dışa aktarım paketine girer).
+- Saklama süresini kontrol edin (varsayılan 730 gün, en az 730).
+- Sessizlik uyarısı süresini cihazlarınızın trafiğine göre ayarlayın.
+- **Kullanıcılar**'dan ekibi ekleyin: operatörler kaynak ekler ve dışa aktarım yapar, izleyiciler yalnızca görür.
+
+E-posta için `/etc/damga/config.php` dosyasındaki `mail` bölümünü doldurun (örnek: `config/config.example.php`).
+
+### 4. Kurulumu doğrulama
+
+```bash
+sudo ss -lunpt | grep ':514 '                       # rsyslog dinliyor mu
+logger -n 127.0.0.1 -P 514 -d "damga deneme"        # deneme kaydı
+sudo ls /var/lib/damga/spool/127.0.0.1/             # bugünün dosyası
+sudo systemctl start damga-run.service              # zamanlayıcıyı hemen çalıştır
+sudo journalctl -u damga-run.service -n 5           # "yeni kaynak 1 · mühür 0 · …"
+systemctl list-timers 'damga-*'
+```
+
+Panelde `127.0.0.1` adlı tanımsız bir kaynak görünür. Deneme bittiyse pasife alın.
+
+### Güncelleme
+
+```bash
+cd damga && git pull
+sudo ./deploy/install.sh --domain damga.kurum.local
+```
+
+Betik kodu günceller ve bekleyen migration'ları uygular. Arşive, veritabanındaki kayıtlara ve `config.php`'ye dokunmaz.
+
+### Dizinler
+
+| Yol | Sahip | İçerik |
+|---|---|---|
+| `/opt/damga` | root | Kod (salt okunur) |
+| `/etc/damga/config.php` | root:damga 640 | Veritabanı parolaları, zaman damgası, e-posta |
+| `/etc/damga/tsa/` | root:damga-seal 750 | Yerel zaman damgası anahtarı ve sertifikaları |
+| `/var/lib/damga/spool/` | syslog:damga-seal 2770 | Bugünün (henüz mühürlenmemiş) kayıtları |
+| `/var/lib/damga/archive/` | damga-seal:damga 2750 | Mühürlü günler (`.log.gz`, 0440) ve damgalar (`.tsr`) |
+| `/var/lib/damga/exports/` | damga 2770 | Dışa aktarım paketleri |
+| `/var/backups/damga/` | root 700 | Gece veritabanı yedekleri (14 gün) |
+
+## Cihazları bağlama
+
+Uygulamadaki **Cihazları bağlama** sayfası sunucunun adresi ve portuyla hazır komutları gösterir. Özet:
+
+| Cihaz | Ayar |
+|---|---|
+| pfSense / OPNsense | Status → System Logs → Settings → Remote Logging: sunucu `IP:514`, içerik **Firewall Events** ve **DHCP service events**. İnternet çıkış kuralında loglamayı açın. |
+| MikroTik | `/system logging action add name=damga target=remote remote=IP remote-port=514 bsd-syslog=yes`, ardından `dhcp` ve `firewall` konularını bu eyleme yönlendirin. NAT kuralında `log=yes`. |
+| FortiGate | `config log syslogd setting` → `set status enable`, `set server IP`. Politikalarda "Log Allowed Traffic: All Sessions". |
+| Linux | `/etc/rsyslog.d/90-damga.conf`: `*.* @IP:514` (UDP) ya da `@@IP:514` (TCP). |
+| Windows DHCP | Windows syslog göndermez. DHCP denetim günlüklerini NXLog Community Edition ile `om_udp` üzerinden gönderin. |
+
+Ne kaydedilmeli:
+
+- **İç IP dağıtımı (DHCP):** hangi cihaza (MAC) hangi iç IP'nin, hangi saatler arasında verildiği.
+- **Dış bağlantılar (NAT):** iç IP'nin hangi dış IP ve port üzerinden internete çıktığı.
+- **Hotspot:** kimlik doğrulama yapılıyorsa kullanıcı ile cihazın eşleşmesi.
+
+Cihazlarda NTP açık olmalı. Syslog şifresiz ve kimlik doğrulamasızdır; portu yalnızca cihazlarınıza açın (`--syslog-from`).
+
+## Zaman damgası
+
+`/etc/damga/config.php` dosyasındaki `tsa` bölümü:
+
+| Kip | Ne yapar |
+|---|---|
+| `local` (varsayılan) | Kurulumda üretilen kurum içi sertifikayla RFC 3161 damgası. Kaydın o anda var olduğunu ve sonradan değişmediğini gösterir. 5070 sayılı Kanun anlamında **nitelikli zaman damgası değildir**; panelde bu yüzden uyarı olarak görünür. |
+| `rfc3161` | Dış zaman damgası sağlayıcısı. Standart RFC 3161 HTTP isteği (`application/timestamp-query`) gönderilir, gerekirse HTTP Basic ile kimlik doğrulanır. |
+| `off` | Damga alınmaz; mühür ve zincir sürer. Panelde kritik uyarı. |
+
+Dış sağlayıcı örneği:
+
+```php
+'tsa' => [
+    'mode'     => 'rfc3161',
+    'url'      => 'https://zd.saglayici.com.tr/tsa',
+    'name'     => 'Sağlayıcının adı',
+    'username' => '',
+    'password' => '',
+    'ca_file'  => '/etc/damga/saglayici-kok.crt',
+],
+```
+
+Kip değişince eski günler eski damgalarıyla kalır, yeni günler yeni sağlayıcıyla damgalanır. Doğrulama her damgayı alındığı kök sertifikayla doğrulamaya çalışır; kök sertifikayı değiştirdiyseniz eskisini de saklayın.
+
+Kendi istemci kütüphanesini ya da özel kimlik doğrulama başlığını zorunlu tutan sağlayıcılar (ör. Kamu SM) bu sürümde doğrudan desteklenmiyor.
+
+## Talep karşılama
+
+Savcılık, mahkeme ya da kolluktan kayıt talebi geldiğinde:
+
+1. **Dışa aktarım → Yeni dışa aktarım**. Talep eden makamı, yazının sayısını ve tarihini girin.
+2. Tarih aralığını ve kaynakları seçin. Talep belirli bir IP ya da MAC adresi içinse süzgece yazın. Üst çubuktaki arama kutusu da bu forma süzgeçle gelir.
+3. **Paketi hazırla**. Paket sayfasında eşleşen satırları görür, ZIP'i indirirsiniz. Paket özetini (SHA-256) teslim tutanağına yazın.
+
+Paketin içeriği:
+
+```text
+OKU-BENI.txt            talep, aralık, süzgeç, her günün özeti ve zinciri, doğrulama adımları
+eslesen-kayitlar.txt    süzgece uyan satırlar (kaynak | satır)
+kayitlar/<ip>/<yıl>/…   mühürlü gün dosyaları (.log.gz) ve zaman damgaları (.tsr), olduğu gibi
+tsa-kok.crt             zaman damgası kök sertifikası
+SHA256SUMS              paketteki her dosyanın özeti
+```
+
+Alıcı paketi Damga olmadan doğrulayabilir:
+
+```bash
+sha256sum -c SHA256SUMS
+openssl ts -verify -data kayitlar/10.10.0.1/2026/2026-12-02-1.log.gz \
+               -in   kayitlar/10.10.0.1/2026/2026-12-02-1.tsr -CAfile tsa-kok.crt
+```
+
+Her dışa aktarım ve her indirme kaydedilir. Dışa aktarım kayıtları değiştirilemez ve silinemez. Paketler kişisel veri içerir; yalnızca yazılı talep üzerine hazırlayın.
+
+## Demo
+
+```bash
+sudo ./deploy/install.sh --domain damga.local --demo
+```
+
+Hayali "Örnek Otelcilik A.Ş." için 45 günlük güvenlik duvarı, DHCP ve misafir ağı kaydı üretir; hepsini mühürler, damgalar, doğrular ve bir dışa aktarım hazırlar. Bazı durumlar kasıtlıdır: misafir ağından iki gündür kayıt gelmiyor, DHCP'de bir gün kayıt yok, tanımlanmamış bir cihaz kayıt gönderiyor. MAC adresleri yerel yönetimli (`02:…`), telefon numaraları hayalidir.
+
+| E-posta | Rol |
+|---|---|
+| `admin@ornek-otel.test` | Yönetici |
+| `bt@ornek-otel.test` | Operatör |
+| `denetci@ornek-otel.test` | İzleyici |
+
+Parola kurulum çıktısında yazar. Demo parolası herkesçe bilinir; demo kurulumunu ağa açmayın.
+
+## Yedek ve geri dönüş
+
+- **Veritabanı:** `damga-backup.timer` her gece `/var/backups/damga/<tarih>/damga.sql.gz` alır, 14 gün saklar.
+- **Arşiv:** `/var/lib/damga/archive` büyük olabileceği için gece yedeğine girmez. Ayrı bir ortama kopyalayın:
+
+  ```bash
+  sudo rsync -a /var/lib/damga/archive/ yedek-sunucu:/yedek/damga-archive/
+  ```
+
+  Dosyalar salt okunurdur ve özetleri veritabanında durur; geri yüklenen dosyanın doğru olup olmadığı doğrulamayla anlaşılır.
+
+Geri dönüş:
+
+```bash
+gunzip -c /var/backups/damga/<tarih>/damga.sql.gz | sudo mariadb damga
+sudo rsync -a yedek-sunucu:/yedek/damga-archive/ /var/lib/damga/archive/
+sudo chown -R damga-seal:damga /var/lib/damga/archive
+```
+
+Ardından **Doğrulama → Şimdi doğrula**. Bulgu çıkmazsa arşiv ve kayıtlar tutarlıdır.
+
+## Sorun giderme
+
+| Belirti | Neden ve çözüm |
+|---|---|
+| Kaynak görünmüyor | Cihaz kayıt göndermiyor ya da sunucuya ulaşamıyor. Sunucuda `sudo tcpdump -ni any port 514`. UFW: `sudo ufw status`. |
+| `spool` dizini boş ama paketler geliyor | rsyslog yapılandırması: `sudo rsyslogd -N1`. AppArmor: `sudo journalctl -k | grep -i apparmor`. |
+| "Zamanlayıcı … önce çalıştı" uyarısı | `systemctl status damga-run.timer`, `journalctl -u damga-run.service -n 50`. |
+| Günler "damga bekliyor" | Dış sağlayıcıya ulaşılamıyor ya da sertifika okunamıyor. Mühür sayfasında son hata görünür. |
+| Doğrulamada "Dosya değişmiş" | Dosya arşivde değiştirilmiş. Yedekten geri yükleyip yeniden doğrulayın; değişikliğin nasıl olduğunu kayıt altına alın. |
+| Kayıt saatleri 3 saat kayık | Sunucu saat dilimi UTC. `sudo timedatectl set-timezone Europe/Istanbul`, ardından `sudo systemctl restart rsyslog`. Satırlardaki zaman damgası her durumda saat dilimi bilgisi taşır. |
+
+## Testler
+
+```bash
+# Test veritabanı ve hesapları (bir kez)
+sudo mariadb <<'SQL'
+CREATE DATABASE damga_test CHARACTER SET utf8mb4 COLLATE utf8mb4_turkish_ci;
+CREATE USER 'damga_test_migrate'@'localhost' IDENTIFIED BY 'migrate-test-pass';
+GRANT CREATE, ALTER, DROP, INDEX, REFERENCES, TRIGGER, SELECT, INSERT, UPDATE, DELETE ON damga_test.* TO 'damga_test_migrate'@'localhost';
+CREATE USER 'damga_test_app'@'localhost' IDENTIFIED BY 'app-test-pass';
+GRANT SELECT, INSERT, UPDATE, DELETE ON damga_test.* TO 'damga_test_app'@'localhost';
+SQL
+
+DAMGA_TEST_DB_HOST=localhost DAMGA_CONFIG=tests/config.test.php php tests/run.php
+```
+
+74 entegrasyon testi gerçek bir MariaDB'ye ve `openssl` komutuna karşı çalışır: mühür ve zincir, tetikleyiciler, yerel zaman damgası, değiştirilen / silinen dosyanın doğrulamada bulunması, saklama, dışa aktarım paketinin bağımsız doğrulanması, IP ve MAC süzgeçleri, uyarılar, sayfalar ve yetkiler. CI ayrıca temiz bir Ubuntu 24.04 üzerinde `install.sh`'yi demo verisiyle çalıştırır, syslog ile kayıt gönderip spool'a düştüğünü ve arşiv izinlerini denetler.
+
+## Güvenlik
+
+- Web uygulaması arşivi okur ama yazamaz; zaman damgası anahtarını okuyamaz. Mühürleme ayrı bir kullanıcıyla (`damga-seal`) ve systemd sınırlamalarıyla (`ProtectSystem=strict`) çalışır.
+- Mühür, damga, doğrulama, silme, dışa aktarım ve denetim izi kayıtları yalnızca eklenebilir; uygulama hesabı tetikleyicileri kaldıramaz.
+- Dışa aktarım ve kayıt dosyası indirme yalnızca yönetici ve operatöre açıktır; her indirme denetim izine yazılır.
+- Sıkı CSP, CSRF koruması, oturum çerezi `HttpOnly` + `SameSite`, giriş denemesi sınırı, TOTP.
+- Syslog şifresiz ve kimlik doğrulamasızdır: aynı ağdaki biri kendi adresinden sahte kayıt gönderebilir (gönderen adres yine de kaydedilir). Portu yalnızca cihazlarınıza açın.
+
+## Sınırlar
+
+- Damga kaydın alındıktan sonra değişmediğini gösterir; cihazın gönderdiği kaydın doğru ve eksiksiz olduğunu gösteremez. UDP'de ağda kaybolan kayıt fark edilmez; mümkünse TCP kullanın.
+- Yerel zaman damgası nitelikli değildir. Nitelikli zaman damgası için RFC 3161 destekleyen bir sağlayıcı gerekir; Kamu SM'nin kendi istemci yöntemi bu sürümde yok.
+- Kayıt içeriği ayrıştırılmaz; süzgeç metin araması yapar. "Bu IP o saatte hangi MAC'teydi" sorusunun cevabı DHCP satırlarından okunur.
+- Tek sunucu. Yüksek erişilebilirlik ve birden fazla toplayıcı yok.
+- Arşiv yedeği kurulumla gelmez; ayrı bir ortama kopyalamanız gerekir.
+
+## Lisans
+
+[MIT](LICENSE)
