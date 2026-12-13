@@ -159,6 +159,11 @@ final class Tsa
             }
             self::verify($sha256, "$tmp/r.tsr");
             $info = self::info("$tmp/r.tsr");
+            // state ve archive ayrı bağlama noktasıysa (systemd ReadWritePaths) rename()
+            // kopyalar ve kaydı yapılamadan kalmış 0440 dosyanın üzerine yazamaz.
+            if (is_file($tokenFile)) {
+                unlink($tokenFile);
+            }
             if (!@rename("$tmp/r.tsr", $tokenFile) && !copy("$tmp/r.tsr", $tokenFile)) {
                 throw new \RuntimeException("Damga dosyası yazılamadı: $tokenFile");
             }
