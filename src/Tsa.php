@@ -159,10 +159,13 @@ final class Tsa
             }
             self::verify($sha256, "$tmp/r.tsr");
             $info = self::info("$tmp/r.tsr");
-            if (!@rename("$tmp/r.tsr", $tokenFile) && !copy("$tmp/r.tsr", $tokenFile)) {
+            // Arşivde hazırlanıp tek adımda yerine konur: state ve archive ayrı bağlama
+            // noktası olabilir (systemd ReadWritePaths) ve kayıtsız kalmış eski dosya 0440'tır.
+            $part = "$tokenFile.part";
+            if (!copy("$tmp/r.tsr", $part) || !rename($part, $tokenFile)) {
                 throw new \RuntimeException("Damga dosyası yazılamadı: $tokenFile");
             }
-            // Geçici dizinden taşınan dosya damga-seal grubunda kalır; web
+            // Yeni dosya damga-seal grubunda kalabilir; web
             // uygulamasının (indirme, dışa aktarım) okuyabilmesi için arşiv
             // dizininin grubuna (damga) alınır.
             $g = @filegroup(dirname($tokenFile));

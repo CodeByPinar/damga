@@ -186,9 +186,7 @@ final class Sealer
             $tokRel = Store::tokenRel($s['file_path']);
             $tok = Store::archivePath($tokRel);
             try {
-                if (is_file($tok)) {
-                    throw new \RuntimeException("Damga dosyası zaten var: $tokRel");
-                }
+                // Kaydı yapılamadan kalmış bir .tsr varsa yerine yenisi konur.
                 $info = Tsa::stamp($s['sha256'], $tok);
                 Db::insert('INSERT INTO stamps (seal_id, mode, tsa_name, gen_time, serial, token_path, token_sha256) VALUES (?, ?, ?, ?, ?, ?, ?)',
                     [$s['id'], Tsa::mode(), mb_substr(Tsa::name(), 0, 255), $info['gen_time'], mb_substr($info['serial'], 0, 80), $tokRel, hash_file('sha256', $tok)]);
