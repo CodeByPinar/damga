@@ -84,7 +84,7 @@ final class Exporter
             if ($re) {
                 $h = gzopen($gz, 'rb');
                 while (($line = gzgets($h)) !== false) {
-                    if (preg_match($re, $line)) {
+                    if (self::matches($re, $line)) {
                         fwrite($hits, $s['host'] . ' | ' . rtrim($line, "\r\n") . "\n");
                         $matched++;
                     }
@@ -181,7 +181,9 @@ final class Exporter
     /**
      * Süzgeç deseni. MAC adresi yazılmışsa ayraçtan bağımsız eşleşir
      * (3c:22:fb…, 3C-22-FB…, 3c22.fb…); IP adresi tam sınırla eşleşir
-     * (10.0.0.1 araması 10.0.0.15'i bulmaz).
+     * (10.0.0.1 araması 10.0.0.15'i bulmaz). Cisco ASA'nın "inside:10.0.0.1/443"
+     * yazımı ve rsyslog'un denetim karakterleri yerine yazdığı #011 (sekme),
+     * #012 gibi kodlar da sınır sayılır.
      */
     public static function pattern(string $f): string
     {
@@ -190,9 +192,22 @@ final class Exporter
             return '/' . implode('[:\-.]?', str_split($hex)) . '/i';
         }
         if (filter_var($f, FILTER_VALIDATE_IP)) {
-            return '/(?<![0-9a-fA-F.:])' . preg_quote($f, '/') . '(?![0-9a-fA-F]|\.\d)/';
+            $colon = str_contains($f, ':') ? ':' : '';
+            return '/(?:(?<![0-9a-fA-F.' . $colon . '])|(?<=#0[0-3][0-7]))' . preg_quote($f, '/') . '(?![0-9a-fA-F]|\.\d)/';
         }
         return '/' . preg_quote($f, '/') . '/iu';
+    }
+
+    /**
+     * Geçersiz UTF-8 baytı olan satırda /u deseni hiç eşleşmez. Öyle bir satıra
+     * hem olduğu gibi (bozuk baytların yerine ? konarak) hem Windows-1254 sayılarak bakılır.
+     */
+    public static function matches(string $re, string $line): bool
+    {
+        if (!mb_check_encoding($line, 'UTF-8')) {
+            $line = mb_scrub($line, 'UTF-8') . "\n" . mb_convert_encoding($line, 'UTF-8', 'Windows-1254');
+        }
+        return preg_match($re, $line) === 1;
     }
 
     /** Paketteki eşleşen satırlardan ilk bölümü (önizleme). */
