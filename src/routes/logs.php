@@ -238,6 +238,7 @@ return [
     // ---------------------------------------------------------------- Rehber
     ['GET', '/howto', static function () {
         Auth::require('view');
-        return View::render('howto', ['title' => 'Cihazları bağlama', 'port' => (int) Damga\Config::get('syslog_port', 514)]);
+        return View::render('howto', ['title' => 'Cihazları bağlama', 'port' => (int) Damga\Config::get('syslog_port', 514),
+            'uzak' => (bool) Damga\Config::get('uzak', false)]);
     }],
 ];

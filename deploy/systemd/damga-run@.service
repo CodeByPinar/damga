@@ -1,0 +1,22 @@
+[Unit]
+Description=Damga (%i) - kayitlari muhurle, zaman damgasi al, dogrula
+After=mariadb.service network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/damga-musteri/%i/config.php
+
+[Service]
+Type=oneshot
+User=damga-%i-s
+Group=damga-%i-s
+SupplementaryGroups=damga-%i
+Environment=DAMGA_CONFIG=/etc/damga-musteri/%i/config.php
+UMask=0027
+ExecStartPre=+/usr/bin/chmod -R g+rwX /var/lib/damga-musteri/%i/spool
+ExecStart=/usr/bin/php /opt/damga/bin/run.php
+Nice=5
+IOSchedulingClass=best-effort
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/damga-musteri/%i/spool /var/lib/damga-musteri/%i/archive /var/lib/damga-musteri/%i/state /var/lib/damga-musteri/%i/durum
+ProtectHome=yes
+PrivateTmp=yes

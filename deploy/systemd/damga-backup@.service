@@ -1,0 +1,9 @@
+[Unit]
+Description=Damga (%i) - veritabani yedegi
+After=mariadb.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/damga/deploy/backup.sh %i
+Nice=10
+IOSchedulingClass=idle

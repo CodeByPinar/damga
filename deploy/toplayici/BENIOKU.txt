@@ -1,0 +1,24 @@
+Damga Toplayıcı
+===============
+
+Bu paket, kurumunuzun ağındaki cihazların (güvenlik duvarı, DHCP sunucusu,
+hotspot) syslog kayıtlarını toplayıp Damga Merkez'e şifreli ve kayıpsız
+ileten küçük bir yapılandırmadır. Kayıtlar merkezde mühürlenir ve zaman
+damgası alınır.
+
+Gerekenler
+- Kurumun ağında Ubuntu 22.04/24.04 ya da Debian 12 çalışan küçük bir makine
+  (sanal makine de olur; 1 çekirdek, 1 GB bellek yeterli).
+- Bu makineden merkeze giden TCP bağlantısı (adres ve port ayar.env içinde).
+- Doğru saat (NTP).
+
+Kurulum
+  tar -xzf damga-toplayici-*.tar.gz
+  sudo ./damga-toplayici/kur.sh --izin 192.168.1.0/24
+
+Sonra cihazlarınızı syslog'u bu makinenin adresine, 514 portuna gönderecek
+şekilde ayarlayın. Merkeze ulaşılamazsa kayıtlar diskte bekler ve bağlantı
+gelince gönderilir.
+
+Paketteki toplayici.key özel anahtardır. Kurulumdan sonra paketi silin.
+Anahtar kaybolursa ya da makine değişirse hizmet sağlayıcınızdan yeni paket isteyin.

@@ -82,3 +82,16 @@ jobs:
           sudo -u damga test -r "$c"
           sudo systemctl start damga-backup.service
           sudo sh -c 'ls /var/backups/damga/*/SHA256SUMS'
+
+  cok-musteri:
+    name: Çok müşterili kurulum — iki müşteri, toplayıcı, ayrım
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Önceden kurulu MySQL'i kaldır (runner imajında var)
+        run: |
+          sudo systemctl stop mysql || true
+          sudo apt-get purge -y -qq 'mysql-*' >/dev/null
+          sudo rm -rf /var/lib/mysql /etc/mysql
+      - name: Uçtan uca deneme
+        run: sudo ./tests/cok-musteri.sh

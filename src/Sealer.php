@@ -288,6 +288,12 @@ final class Sealer
         if ($errors) {
             $step('bildirim', static fn () => Notify::jobErrors($errors));
         }
+        // Çok müşterili kurulumda Damga Merkez için durum özeti (tek kurumda kapalı).
+        try {
+            Merkez::write();
+        } catch (\Throwable $e) {
+            error_log('[damga] durum özeti: ' . $e->getMessage());
+        }
         flock($lock, LOCK_UN);
         return $r + ['errors' => $errors];
     }

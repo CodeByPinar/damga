@@ -6,7 +6,7 @@
 
 Syslog ile toplama · Günlük SHA-256 mühür ve zincir · Saatlik ara mühür · RFC 3161 / Kamu SM zaman damgası · Düzenli doğrulama · Talep üzerine paket
 
-[![CI](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml) ![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.3.0-4338ca) ![PHP](https://img.shields.io/badge/PHP-8.3-777bb4?logo=php&logoColor=white) ![MariaDB](https://img.shields.io/badge/MariaDB-10.11-003545?logo=mariadb&logoColor=white) ![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04_LTS-e95420?logo=ubuntu&logoColor=white) [![Lisans](https://img.shields.io/badge/lisans-MIT-4338ca)](LICENSE)
+[![CI](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml) ![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.4.0-4338ca) ![PHP](https://img.shields.io/badge/PHP-8.3-777bb4?logo=php&logoColor=white) ![MariaDB](https://img.shields.io/badge/MariaDB-10.11-003545?logo=mariadb&logoColor=white) ![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04_LTS-e95420?logo=ubuntu&logoColor=white) [![Lisans](https://img.shields.io/badge/lisans-MIT-4338ca)](LICENSE)
 
 <br>
 
@@ -43,6 +43,7 @@ PHP 8.3 + MariaDB + rsyslog ile yazıldı. Framework, Composer bağımlılığı
 - [Zaman damgası](#zaman-damgası)
 - [Talep karşılama](#talep-karşılama)
 - [Demo](#demo)
+- [Çok müşterili hizmet](#çok-müşterili-hizmet)
 - [Yedek ve geri dönüş](#yedek-ve-geri-dönüş)
 - [Sorun giderme](#sorun-giderme)
 - [Testler](#testler)
@@ -332,6 +333,8 @@ sudo ./deploy/install.sh --domain damga.kurum.local
 
 Betik kodu günceller ve bekleyen migration'ları uygular. Arşive, veritabanındaki kayıtlara ve `config.php`'ye dokunmaz.
 
+Çok müşterili sunucuda bunun yerine `sudo ./deploy/damga-musteri guncelle` çalıştırın: her müşteride önce veritabanı yedeği alır, sonra migration uygular.
+
 ### Dizinler
 
 | Yol | Sahip | İçerik |
@@ -454,6 +457,22 @@ Hayali "Örnek Otelcilik A.Ş." için 45 günlük güvenlik duvarı, DHCP ve mis
 
 Parola kurulum çıktısında yazar. Demo parolası herkesçe bilinir; demo kurulumunu ağa açmayın.
 
+## Çok müşterili hizmet
+
+Damga tek bir sunucuda birden fazla kuruma hizmet olarak da çalışabilir. Her müşteri ayrı bir Damga'dır: ayrı veritabanı ve hesapları, ayrı Linux kullanıcıları, ayrı dizinler, ayrı web adresi ve ayrı zaman damgası hesabı. Müşteriler birbirinin kaydını göremez; ayrım işletim sistemi ve veritabanı seviyesindedir.
+
+Cihazlar logu müşterinin ağındaki **Damga Toplayıcı**'ya gönderir. Toplayıcı, kayıtları cihazın iç IP adresiyle birlikte merkeze şifreli (TLS) ve onaylı (RELP) iletir, bağlantı yokken diskte bekletir. Her toplayıcının kendi sertifikası vardır ve yalnızca kendi müşterisinin portuna bağlanabilir. **Damga Merkez** paneli tüm müşterilerin durumunu tek ekranda gösterir; loglara erişimi yoktur.
+
+```bash
+sudo ./deploy/damga-musteri ekle otela --domain otela.damga.ornek.com --admin-email it@otela.com.tr \
+  --merkez-adi merkez.damga.ornek.com --merkez-adres 203.0.113.10
+sudo damga-musteri toplayici-ekle otela merkezofis      # müşteriye gidecek kurulum paketi
+sudo damga-musteri merkez-kur --domain merkez.damga.ornek.com
+sudo damga-musteri durum
+```
+
+Kurulum, komutlar, dizinler, denenenler ve bilinen sınırlar: [docs/cok-musteri.md](docs/cok-musteri.md).
+
 ## Yedek ve geri dönüş
 
 - **Veritabanı:** `damga-backup.timer` her gece `/var/backups/damga/<tarih>/damga.sql.gz` alır, 14 gün saklar.
@@ -510,6 +529,7 @@ DAMGA_TEST_DB_HOST=localhost DAMGA_CONFIG=tests/config.test.php php tests/run.ph
 - Dışa aktarım ve kayıt dosyası indirme yalnızca yönetici ve operatöre açıktır; her indirme denetim izine yazılır.
 - Sıkı CSP, CSRF koruması, oturum çerezi `HttpOnly` + `SameSite`, giriş denemesi sınırı, TOTP.
 - Syslog şifresiz ve kimlik doğrulamasızdır: aynı ağdaki biri kendi adresinden sahte kayıt gönderebilir (gönderen adres yine de kaydedilir). Portu yalnızca cihazlarınıza açın.
+- Çok müşterili kipte toplayıcı ile merkez arası TLS ile şifreli ve sertifikayla doğrulanır; her müşterinin portu yalnızca o müşterinin toplayıcı sertifikalarını kabul eder. Müşterilerin web ve mühürleme kullanıcıları, veritabanı hesapları ve dizinleri ayrıdır.
 
 ## Sınırlar
 
@@ -518,7 +538,7 @@ DAMGA_TEST_DB_HOST=localhost DAMGA_CONFIG=tests/config.test.php php tests/run.ph
 - Yerel zaman damgası nitelikli değildir; nitelikli damga için Kamu SM ya da RFC 3161 destekleyen başka bir sağlayıcı tanımlanmalıdır.
 - Kamu SM desteği gerçek bir hesapla henüz denenmedi (bkz. [Zaman damgası](#zaman-damgası)).
 - Kayıt içeriği ayrıştırılmaz; süzgeç metin araması yapar. "Bu IP o saatte hangi MAC'teydi" sorusunun cevabı DHCP satırlarından okunur.
-- Tek sunucu. Yüksek erişilebilirlik ve birden fazla toplayıcı yok.
+- Tek sunucu, yüksek erişilebilirlik yok. Çok müşterili kipte toplayıcılar müşterinin ağında durur; merkez yine tek sunucudur (bkz. [docs/cok-musteri.md](docs/cok-musteri.md#bilinen-sınırlar)).
 - Arşiv yedeği kurulumla gelmez; ayrı bir ortama kopyalamanız gerekir.
 
 ## Lisans

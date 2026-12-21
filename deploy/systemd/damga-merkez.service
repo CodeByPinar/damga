@@ -1,0 +1,14 @@
+[Unit]
+Description=Damga Merkez - musteri durumlarini denetle, sorun varsa e-posta gonder
+
+[Service]
+Type=oneshot
+User=damga-merkez
+Group=damga-merkez
+Environment=DAMGA_CONFIG=/etc/damga-merkez/merkez.php
+ExecStart=/usr/bin/php /opt/damga/bin/merkez.php --eposta
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/damga-merkez
+ProtectHome=yes
+PrivateTmp=yes

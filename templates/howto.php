@@ -1,11 +1,21 @@
 <?php
+$uzak = !empty($uzak);
 $ip = $_SERVER['SERVER_ADDR'] ?? 'SUNUCU-IP';
 if ($ip === '127.0.0.1' || $ip === '::1' || $ip === '') { $ip = 'SUNUCU-IP'; }
+if ($uzak) {
+    // Hizmet kurulumu: cihazlar logu kurum ağındaki Damga Toplayıcı'ya gönderir.
+    $ip = 'TOPLAYICI-IP';
+    $port = 514;
+}
 ?>
 <div class="page-head">
   <div>
     <h1>Cihazları bağlama</h1>
+    <?php if ($uzak): ?>
+    <p class="muted">Bu Damga bir hizmet sunucusunda çalışıyor. Cihazlarınız syslog kayıtlarını kurum ağınızdaki <b>Damga Toplayıcı</b>'ya (UDP ve TCP <b>514</b>) gönderir; toplayıcı kayıtları şifreli ve kayıpsız olarak buraya iletir. Aşağıdaki örneklerde <code>TOPLAYICI-IP</code> yerine toplayıcının iç ağdaki adresini yazın. İlk log geldiğinde kaynak <a href="/sources">Kaynaklar</a> sayfasında, cihazın iç IP adresiyle görünür.</p>
+    <?php else: ?>
     <p class="muted">Damga, cihazların gönderdiği syslog kayıtlarını <b><?= e($ip) ?></b> adresinde, <b><?= (int) $port ?></b> numaralı UDP ve TCP portunda dinler. Güvenlik duvarı ve DHCP sunucunuzu bu adrese log gönderecek şekilde ayarlayın. İlk log geldiğinde kaynak <a href="/sources">Kaynaklar</a> sayfasında görünür.</p>
+    <?php endif; ?>
   </div>
 </div>
 

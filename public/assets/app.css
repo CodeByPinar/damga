@@ -748,3 +748,8 @@ a.card.countdown:hover { box-shadow: var(--shadow-md, 0 2px 8px rgba(0,0,0,.08))
 
 pre.logview { margin: 0; padding: .8rem 1rem; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-sm);
   font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: .78rem; line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 480px; overflow: auto; }
+
+/* Damga Merkez paneli (çok müşterili sunucu) */
+.merkez-page { max-width: 1240px; margin: 0 auto; padding: 1.5rem; }
+.merkez-page .table-wrap { margin-top: 1rem; }
+.merkez-page ul.issues { margin: .35rem 0 0; }

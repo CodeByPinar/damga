@@ -611,5 +611,64 @@ test('izleyici yönetim sayfalarını açamaz', fn () => throws(fn () => $get('/
 test('izleyici kayıt dosyasını indiremez', fn () => throws(fn () => $get("/seals/{$s3['id']}/file")));
 test('izleyici mühür ayrıntısını görebilir', fn () => ok(str_contains($get("/seals/{$s3['id']}"), $s3['sha256'])));
 
+
+// ---------------------------------------------------------------- Damga Merkez (çok müşterili)
+echo "\nDamga Merkez\n";
+$mroot = sys_get_temp_dir() . '/damga-merkez-test-' . bin2hex(random_bytes(4));
+test('müşteri adı kuralı', function () {
+    ok(Damga\Merkez::validName('otelx') && Damga\Merkez::validName('a1'));
+    ok(!Damga\Merkez::validName('merkez') && !Damga\Merkez::validName('Otel') && !Damga\Merkez::validName('a')
+        && !Damga\Merkez::validName('otel-x') && !Damga\Merkez::validName('../x') && !Damga\Merkez::validName(str_repeat('a', 17)));
+});
+test('tek kurumlu kurulumda durum özeti yazılmaz', fn () => ok(Damga\Merkez::write() === null));
+test('durum özeti yazılır; log satırı ve cihaz adresi içermez', function () use ($mroot) {
+    Config::set('musteri', 'otelx');
+    $f = Damga\Merkez::write("$mroot/otelx/durum");
+    ok($f !== null && is_file($f) && !is_file("$f.yeni"), 'dosya yok');
+    $j = (string) file_get_contents($f);
+    $d = json_decode($j, true);
+    ok(is_array($d) && $d['musteri'] === 'otelx' && isset($d['kontroller']['job'], $d['sayilar']['kaynak'], $d['zaman_unix']), 'alanlar eksik');
+    ok(!preg_match('/\b\d{1,3}(\.\d{1,3}){3}\b/', $j), 'özette IP adresi var');
+    ok(!str_contains($j, 'DHCPACK') && !str_contains($j, 'aa:bb'), 'özette log içeriği var');
+    Config::set('musteri', '');
+});
+test('IP adresleri metinden çıkarılır', fn () => ok(Damga\Merkez::scrub('10.0.0.7 2026-12-20: fe80::1 hata') === '[adres] 2026-12-20: [adres] hata'));
+test('eski özet sorun sayılır', function () use ($mroot) {
+    $d = json_decode((string) file_get_contents("$mroot/otelx/durum/durum.json"), true);
+    $e = Damga\Merkez::evaluate($d, (int) $d['zaman_unix'] + 60);
+    ok(!$e['eski']);
+    $e = Damga\Merkez::evaluate($d, (int) $d['zaman_unix'] + Damga\Merkez::STALE + 600);
+    ok($e['eski'] && $e['durum'] === 'crit' && str_contains($e['sorunlar'][0], 'gelmiyor'));
+    ok(Damga\Merkez::evaluate(null)['durum'] === 'crit');
+});
+test('merkez tüm müşterileri okur, sorunluları öne alır, geçersiz klasörü atlar', function () use ($mroot) {
+    $now = time();
+    $snap = fn (string $st, string $t) => ['musteri' => 'x', 'zaman_unix' => $now, 'kontroller' => ['job' => ['durum' => $st, 'baslik' => $t, 'aciklama' => '']]];
+    foreach (['aaa' => $snap('ok', 'Zamanlayıcı çalışıyor'), 'bbb' => $snap('crit', '3 kaynaktan 6 saattir kayıt gelmiyor'), 'ccc' => null] as $n => $s) {
+        @mkdir("$mroot/$n/durum", 0777, true);
+        if ($s) {
+            file_put_contents("$mroot/$n/durum/durum.json", json_encode($s));
+        }
+    }
+    @mkdir("$mroot/Kotu-Ad/durum", 0777, true);
+    file_put_contents("$mroot/Kotu-Ad/durum/durum.json", json_encode($snap('ok', 'x')));
+    $rows = Damga\Merkez::read($mroot, $now);
+    $names = array_column($rows, 'ad');
+    ok(!in_array('Kotu-Ad', $names, true), 'geçersiz ad okundu');
+    ok(in_array('otelx', $names, true) && in_array('aaa', $names, true));
+    ok($rows[0]['degerlendirme']['durum'] === 'crit' && in_array($rows[0]['ad'], ['bbb', 'ccc'], true), 'sıralama');
+    $byName = array_column($rows, null, 'ad');
+    ok($byName['ccc']['degerlendirme']['durum'] === 'crit' && $byName['ccc']['ozet'] === null);
+    ok($byName['aaa']['degerlendirme']['durum'] === 'ok' && !$byName['aaa']['degerlendirme']['sorunlar']);
+});
+test('uyarı parmak izi sayılar değişince aynı, sorun değişince farklı', function () {
+    $r = fn (string $t) => [['ad' => 'bbb', 'degerlendirme' => ['durum' => 'crit', 'sorunlar' => [$t]]]];
+    $a = Damga\Merkez::fingerprint($r('Durum bilgisi 35 dakikadır gelmiyor'));
+    ok($a !== '' && $a === Damga\Merkez::fingerprint($r('Durum bilgisi 50 dakikadır gelmiyor')));
+    ok($a !== Damga\Merkez::fingerprint($r('Son doğrulamada 2 gün sorunlu')));
+    ok(Damga\Merkez::fingerprint([['ad' => 'aaa', 'degerlendirme' => ['durum' => 'ok', 'sorunlar' => []]]]) === '');
+});
+exec('rm -rf ' . escapeshellarg($mroot));
+
 echo "\n" . ($failed ? "\033[31m$failed başarısız\033[0m, " : '') . "$passed başarılı\n";
 exit($failed ? 1 : 0);

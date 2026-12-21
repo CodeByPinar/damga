@@ -10,6 +10,9 @@
 # Kullanım (depo klasöründen):
 #   sudo ./deploy/install.sh --domain damga.kurum.local --admin-email ben@kurum.local
 #
+# Çok müşterili hizmet sunucusunda bir müşteri eklemek için (ayrıntı: docs/cok-musteri.md):
+#   sudo ./deploy/damga-musteri ekle otelx --domain otelx.damga.ornek.com --admin-email it@otelx.com
+#
 # Seçenekler:
 #   --domain ADI          Nginx server_name (varsayılan: sunucunun adı)
 #   --admin-email E       İlk yönetici (yalnızca ilk kurulumda)
@@ -30,20 +33,22 @@
 #   --tsa-ca DOSYA        Sağlayıcının kök (ve ara) sertifikaları, PEM.
 #                         Damgaları doğrulamak için gerekir.
 #   --no-tls              Kendinden imzalı sertifika üretme, yalnızca HTTP
+#   --tls-cert DOSYA      Web için hazır sertifika (ör. *.damga.ornek.com), PEM
+#   --tls-key DOSYA       Bu sertifikanın anahtarı
 #   --no-firewall         UFW'ye dokunma
+#
+# Çok müşterili kip (damga-musteri bu seçeneklerle çağırır):
+#   --musteri AD          Müşteri adı: küçük harf ve rakam, 2–16 karakter
+#   --relp-port N         Toplayıcıların bağlanacağı port (varsayılan: boş ilk port, 2514'ten)
+#   --merkez-adi AD       Sunucunun toplayıcılara görünen adı (sertifikada; ilk müşteride)
+#   --merkez-adres ADRES  Toplayıcıların bağlanacağı adres (IP ya da DNS; ilk müşteride)
 
 set -euo pipefail
 
 APP_DIR=/opt/damga
-CONF_DIR=/etc/damga
-DATA_DIR=/var/lib/damga
-BACKUP_DIR=/var/backups/damga
-APP_USER=damga
-SEAL_USER=damga-seal
-DB_NAME=damga
 PHP_VER=8.3
 
-DOMAIN="$(hostname -f 2>/dev/null || hostname)"
+DOMAIN=""
 ADMIN_EMAIL=""
 ADMIN_NAME="Yönetici"
 ORG="Damga"
@@ -51,6 +56,8 @@ SYSLOG_PORT=514
 SYSLOG_FROM=""
 DEMO=0
 TLS=1
+TLS_CERT=""
+TLS_KEY=""
 FIREWALL=1
 TSA_KIND=""
 KAMUSM_ID=""
@@ -58,6 +65,10 @@ TSA_URL=""
 TSA_NAME=""
 TSA_USER=""
 TSA_CA=""
+MUSTERI=""
+RELP_PORT=""
+MERKEZ_ADI=""
+MERKEZ_ADRES=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -69,13 +80,19 @@ while [[ $# -gt 0 ]]; do
     --syslog-from) SYSLOG_FROM="$2"; shift 2 ;;
     --demo)        DEMO=1; shift ;;
     --no-tls)      TLS=0; shift ;;
+    --tls-cert)    TLS_CERT="$2"; shift 2 ;;
+    --tls-key)     TLS_KEY="$2"; shift 2 ;;
     --no-firewall) FIREWALL=0; shift ;;
     --kamusm-id)   TSA_KIND=kamusm; KAMUSM_ID="$2"; shift 2 ;;
     --tsa-url)     TSA_KIND=rfc3161; TSA_URL="$2"; shift 2 ;;
     --tsa-name)    TSA_NAME="$2"; shift 2 ;;
     --tsa-user)    TSA_USER="$2"; shift 2 ;;
     --tsa-ca)      TSA_CA="$2"; shift 2 ;;
-    -h|--help)     sed -n '2,36p' "$0"; exit 0 ;;
+    --musteri)     MUSTERI="$2"; shift 2 ;;
+    --relp-port)   RELP_PORT="$2"; shift 2 ;;
+    --merkez-adi)  MERKEZ_ADI="$2"; shift 2 ;;
+    --merkez-adres) MERKEZ_ADRES="$2"; shift 2 ;;
+    -h|--help)     sed -n '2,48p' "$0"; exit 0 ;;
     *) echo "Bilinmeyen seçenek: $1" >&2; exit 2 ;;
   esac
 done
@@ -85,11 +102,48 @@ SCHEME=https; [[ $TLS -eq 0 ]] && SCHEME=http
 [[ -z "$KAMUSM_ID" || "$KAMUSM_ID" =~ ^[0-9]+$ ]] || { echo "Kamu SM müşteri numarası yalnızca rakam olmalı: $KAMUSM_ID" >&2; exit 2; }
 [[ -z "$TSA_URL" || "$TSA_URL" =~ ^https?:// ]] || { echo "Geçersiz --tsa-url: $TSA_URL" >&2; exit 2; }
 [[ -z "$TSA_CA" || -f "$TSA_CA" ]] || { echo "Kök sertifika dosyası yok: $TSA_CA" >&2; exit 2; }
+[[ -z "$TLS_CERT$TLS_KEY" || ( -f "$TLS_CERT" && -f "$TLS_KEY" ) ]] || { echo "--tls-cert ve --tls-key birlikte, var olan dosyalar olarak verilmeli." >&2; exit 2; }
+[[ -z "$RELP_PORT" || "$RELP_PORT" =~ ^[0-9]+$ ]] || { echo "Geçersiz --relp-port: $RELP_PORT" >&2; exit 2; }
+
+# --------------------------------------------------------------------- Kip: tek kurum ya da müşteri
+if [[ -n "$MUSTERI" ]]; then
+  [[ "$MUSTERI" =~ ^[a-z][a-z0-9]{1,15}$ && "$MUSTERI" != merkez ]] \
+    || { echo "Geçersiz müşteri adı: $MUSTERI (küçük harf ve rakam, harfle başlar, 2–16 karakter)" >&2; exit 2; }
+  [[ -n "$DOMAIN" ]] || { echo "Müşteri kurulumunda --domain zorunlu (ör. $MUSTERI.damga.ornek.com)." >&2; exit 2; }
+  CONF_DIR=/etc/damga-musteri/$MUSTERI
+  DATA_DIR=/var/lib/damga-musteri/$MUSTERI
+  BACKUP_DIR=/var/backups/damga-musteri/$MUSTERI
+  APP_USER=damga-$MUSTERI
+  SEAL_USER=damga-$MUSTERI-s
+  DB_NAME=damga_$MUSTERI
+  DB_APP_USER=dm_${MUSTERI}_app
+  DB_MIG_USER=dm_${MUSTERI}_mig
+  POOL=damga-$MUSTERI
+  SITE=damga-$MUSTERI
+  CERT_BASE=/etc/ssl/damga/$MUSTERI
+else
+  [[ -n "$DOMAIN" ]] || DOMAIN="$(hostname -f 2>/dev/null || hostname)"
+  CONF_DIR=/etc/damga
+  DATA_DIR=/var/lib/damga
+  BACKUP_DIR=/var/backups/damga
+  APP_USER=damga
+  SEAL_USER=damga-seal
+  DB_NAME=damga
+  DB_APP_USER=damga_app
+  DB_MIG_USER=damga_migrate
+  POOL=damga
+  SITE=damga
+  CERT_BASE=/etc/ssl/damga/damga
+fi
+MERKEZ_DIR=/etc/damga-merkez
+TLS_DIR=/etc/rsyslog.d/damga-tls
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 say()  { printf '\n\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
+as_app()  { runuser -u "$APP_USER"  -- env DAMGA_CONFIG="$CONF_DIR/config.php" "$@"; }
+as_seal() { runuser -u "$SEAL_USER" -- env DAMGA_CONFIG="$CONF_DIR/config.php" "$@"; }
 
 [[ $EUID -eq 0 ]] || die "root olarak çalıştırın: sudo $0"
 . /etc/os-release
@@ -101,8 +155,9 @@ HAS_SYSTEMD=0; [[ -d /run/systemd/system ]] && HAS_SYSTEMD=1
 say "Paketler kuruluyor"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
+EXTRA=""; [[ -n "$MUSTERI" ]] && EXTRA="rsyslog-relp rsyslog-openssl"
 apt-get install -y -qq --no-install-recommends \
-  nginx mariadb-server openssl rsync ca-certificates rsyslog \
+  nginx mariadb-server openssl rsync ca-certificates rsyslog $EXTRA \
   php${PHP_VER}-fpm php${PHP_VER}-cli php${PHP_VER}-mysql php${PHP_VER}-mbstring \
   php${PHP_VER}-intl php${PHP_VER}-xml php${PHP_VER}-zip >/dev/null
 
@@ -115,14 +170,22 @@ TZ_NOW="$(cat /etc/timezone 2>/dev/null || timedatectl show -p Timezone --value 
 [[ "$TZ_NOW" == "Europe/Istanbul" ]] || warn "Sunucu saat dilimi $TZ_NOW. Günlük dosyalar sunucu saatine göre açılır; Türkiye saatiyle gün sınırı için: sudo timedatectl set-timezone Europe/Istanbul"
 
 # --------------------------------------------------------------------- Kullanıcılar ve dizinler
-# damga      : web uygulaması (PHP-FPM). Arşivi okur, yazamaz.
-# damga-seal : zamanlayıcı. Arşive yazar, zaman damgası anahtarını okur.
-# syslog     : rsyslog. Yalnızca spool'a yazar.
+# APP_USER  : web uygulaması (PHP-FPM). Arşivi okur, yazamaz.
+# SEAL_USER : zamanlayıcı. Arşive yazar, zaman damgası anahtarını okur.
+# syslog    : rsyslog. Yalnızca spool'a yazar.
+# Müşteri kipinde her müşterinin kendi kullanıcıları, dizinleri ve veritabanı
+# hesapları vardır; bir müşterinin kullanıcısı diğerinin dosyalarını okuyamaz.
 say "Sistem kullanıcıları ve dizinler"
 id -u "$APP_USER"  >/dev/null 2>&1 || useradd --system --home-dir "$APP_DIR" --shell /usr/sbin/nologin "$APP_USER"
 id -u "$SEAL_USER" >/dev/null 2>&1 || useradd --system --home-dir "$DATA_DIR" --shell /usr/sbin/nologin "$SEAL_USER"
 usermod -aG "$APP_USER" "$SEAL_USER"
 id -u syslog >/dev/null 2>&1 && usermod -aG "$SEAL_USER" syslog
+if [[ -n "$MUSTERI" ]]; then
+  id -u damga-merkez >/dev/null 2>&1 || useradd --system --home-dir /var/lib/damga-merkez --shell /usr/sbin/nologin damga-merkez
+  install -d -o root -g root -m 0755 /etc/damga-musteri /var/lib/damga-musteri
+  install -d -o root -g root -m 0700 /var/backups/damga-musteri
+  install -d -o damga-merkez -g damga-merkez -m 0750 /var/lib/damga-merkez
+fi
 install -d -o root -g root -m 0755 "$APP_DIR"
 install -d -o root -g "$APP_USER" -m 0750 "$CONF_DIR"
 install -d -o root -g root -m 0751 "$DATA_DIR"
@@ -135,13 +198,21 @@ find "$DATA_DIR/archive" \! -group "$APP_USER" -exec chgrp "$APP_USER" {} + 2>/d
 install -d -o "$APP_USER" -g "$APP_USER" -m 2770 "$DATA_DIR/exports"
 install -d -o "$SEAL_USER" -g "$SEAL_USER" -m 0750 "$DATA_DIR/state"
 install -d -o root -g root -m 0700 "$BACKUP_DIR"
+if [[ -n "$MUSTERI" ]]; then
+  install -d -o "$APP_USER" -g "$APP_USER" -m 0700 "$DATA_DIR/tmp"
+  # Damga Merkez yalnızca bu dizindeki durum özetini okuyabilir.
+  install -d -o "$SEAL_USER" -g damga-merkez -m 2750 "$DATA_DIR/durum"
+fi
 
 # Kod root'a ait ve uygulama kullanıcıları tarafından YAZILAMAZ.
-rsync -a --delete --exclude '.git' --exclude 'config/config.php' --exclude 'tests' "$SRC_DIR/" "$APP_DIR/"
+if [[ "$SRC_DIR" != "$APP_DIR" ]]; then
+  rsync -a --delete --exclude '.git' --exclude 'config/config.php' --exclude 'tests' "$SRC_DIR/" "$APP_DIR/"
+fi
 chown -R root:root "$APP_DIR"
 find "$APP_DIR" -type d -exec chmod 0755 {} +
 find "$APP_DIR" -type f -exec chmod 0644 {} +
-chmod 0755 "$APP_DIR"/deploy/*.sh
+chmod 0755 "$APP_DIR"/deploy/*.sh "$APP_DIR"/deploy/damga-musteri "$APP_DIR"/deploy/toplayici/*.sh
+install -m 0755 "$APP_DIR/deploy/damga-musteri" /usr/local/sbin/damga-musteri
 
 # --------------------------------------------------------------------- Zaman damgası
 say "Yerel zaman damgası sertifikası"
@@ -207,21 +278,31 @@ gen_pass() { openssl rand -base64 36 | tr -dc 'A-Za-z0-9' | head -c 32; }
 if [[ ! -f "$CONF_DIR/config.php" ]]; then
   APP_PASS="$(gen_pass)"; MIG_PASS="$(gen_pass)"
   sed -e "s/__DB_NAME__/$DB_NAME/g" -e "s/__APP_PASS__/$APP_PASS/" -e "s/__MIGRATE_PASS__/$MIG_PASS/" \
+      -e "s/__APP_USER__/$DB_APP_USER/g" -e "s/__MIGRATE_USER__/$DB_MIG_USER/g" \
       "$SRC_DIR/deploy/mariadb/users.sql" | mariadb
+  EXTRA_CONF=""
+  if [[ -n "$MUSTERI" ]]; then
+    EXTRA_CONF="    // Çok müşterili kurulum: bu müşterinin dizinleri ve Damga Merkez durum özeti.
+    'musteri' => '$MUSTERI',
+    'uzak' => true,
+    'paths' => ['spool' => '$DATA_DIR/spool', 'archive' => '$DATA_DIR/archive', 'exports' => '$DATA_DIR/exports', 'state' => '$DATA_DIR/state'],
+    'merkez_durum' => '$DATA_DIR/durum',"
+  fi
   cat > "$CONF_DIR/config.php" <<PHP
 <?php
 // install.sh tarafından üretildi: $(date -Iseconds)
 return [
-    'db' => ['dsn' => 'mysql:unix_socket=/run/mysqld/mysqld.sock;dbname=$DB_NAME;charset=utf8mb4', 'user' => 'damga_app', 'pass' => '$APP_PASS'],
-    'db_migrate' => ['dsn' => 'mysql:unix_socket=/run/mysqld/mysqld.sock;dbname=$DB_NAME;charset=utf8mb4', 'user' => 'damga_migrate', 'pass' => '$MIG_PASS'],
+    'db' => ['dsn' => 'mysql:unix_socket=/run/mysqld/mysqld.sock;dbname=$DB_NAME;charset=utf8mb4', 'user' => '$DB_APP_USER', 'pass' => '$APP_PASS'],
+    'db_migrate' => ['dsn' => 'mysql:unix_socket=/run/mysqld/mysqld.sock;dbname=$DB_NAME;charset=utf8mb4', 'user' => '$DB_MIG_USER', 'pass' => '$MIG_PASS'],
     'secure_cookies' => $([[ $TLS -eq 1 ]] && echo true || echo false),
     'debug' => false,
     'app_url' => '$SCHEME://$DOMAIN',
     // Zaman damgası: local (kurum içi) | rfc3161 (dış sağlayıcı) | off. Ayrıntı: config/config.example.php
-    'tsa' => ['mode' => 'local', 'dir' => '$CONF_DIR/tsa', 'ca_public' => '$CONF_DIR/tsa-ca.crt'],
+    'tsa' => ['mode' => 'local', 'dir' => '$CONF_DIR/tsa', 'ca_public' => '$CONF_DIR/tsa-ca.crt', 'secret_file' => '$CONF_DIR/tsa-secret.php'],
     'syslog_port' => $SYSLOG_PORT,
     // E-posta: transport smtp | log | off. Ayrıntı: config/config.example.php
     'mail' => ['transport' => 'off'],
+$EXTRA_CONF
 ];
 PHP
   chown root:"$APP_USER" "$CONF_DIR/config.php"
@@ -231,16 +312,76 @@ else
 fi
 
 say "Migration'lar"
-php "$APP_DIR/bin/migrate.php"
+DAMGA_CONFIG="$CONF_DIR/config.php" php "$APP_DIR/bin/migrate.php"
+# --org verildiyse ve kurum adı henüz girilmemişse panele de yaz.
+if [[ "$ORG" != "Damga" ]]; then
+  DAMGA_CONFIG="$CONF_DIR/config.php" php -r 'require $argv[1] . "/src/bootstrap.php";
+    Damga\Db::exec("UPDATE settings SET v = ? WHERE k = ? AND v IN (?, ?)", [$argv[2], "org_name", "", "Kurum adı"]);' "$APP_DIR" "$ORG"
+fi
 
 # --------------------------------------------------------------------- rsyslog
-say "Syslog dinleyicisi (UDP/TCP $SYSLOG_PORT)"
-sed "s/__PORT__/$SYSLOG_PORT/g" "$SRC_DIR/deploy/rsyslog/damga.conf" > /etc/rsyslog.d/30-damga.conf
-# Ubuntu'da rsyslog AppArmor ile sınırlıdır; spool dizinine yazma izni ekle.
+if [[ -z "$MUSTERI" ]]; then
+  say "Syslog dinleyicisi (UDP/TCP $SYSLOG_PORT)"
+  sed "s/__PORT__/$SYSLOG_PORT/g" "$SRC_DIR/deploy/rsyslog/damga.conf" > /etc/rsyslog.d/30-damga.conf
+  AA_PATH=/var/lib/damga/spool
+else
+  say "Toplayıcı bağlantısı (RELP + TLS)"
+  # Sunucunun sertifika makamı: toplayıcı sertifikalarını imzalar. Anahtar yalnızca root'ta.
+  install -d -o root -g root -m 0755 "$MERKEZ_DIR"
+  install -d -o root -g root -m 0700 "$MERKEZ_DIR/ca"
+  [[ -f "$MERKEZ_DIR/merkez.env" ]] && . "$MERKEZ_DIR/merkez.env"
+  if [[ ! -f "$MERKEZ_DIR/merkez.env" ]]; then
+    MERKEZ_ADI="${MERKEZ_ADI:-$(hostname -f 2>/dev/null || hostname)}"
+    MERKEZ_ADRES="${MERKEZ_ADRES:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
+    [[ "$MERKEZ_ADI" =~ ^[A-Za-z0-9.-]+$ ]] || die "Geçersiz --merkez-adi: $MERKEZ_ADI"
+    printf 'MERKEZ_ADI=%q\nMERKEZ_ADRES=%q\n' "$MERKEZ_ADI" "$MERKEZ_ADRES" > "$MERKEZ_DIR/merkez.env"
+    chmod 0644 "$MERKEZ_DIR/merkez.env"
+  fi
+  if [[ ! -f "$MERKEZ_DIR/ca/ca.crt" ]]; then
+    ( umask 077; cd "$MERKEZ_DIR/ca"
+      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -sha256 -nodes -days 7300 \
+        -subj "/O=Damga Merkez/CN=Damga toplayici koku" -keyout ca.key -out ca.crt \
+        -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+      chmod 0644 ca.crt )
+  fi
+  install -d -o root -g syslog -m 0750 "$TLS_DIR"
+  if [[ ! -f "$TLS_DIR/merkez.crt" ]]; then
+    ( umask 077; T="$(mktemp -d)"; cd "$T"
+      printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=DNS:%s\n' "$MERKEZ_ADI" > ext
+      openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -sha256 -nodes -subj "/CN=$MERKEZ_ADI" -keyout merkez.key -out merkez.csr 2>/dev/null
+      openssl x509 -req -in merkez.csr -CA "$MERKEZ_DIR/ca/ca.crt" -CAkey "$MERKEZ_DIR/ca/ca.key" -CAcreateserial \
+        -days 3650 -sha256 -extfile ext -out merkez.crt 2>/dev/null
+      install -o root -g syslog -m 0640 merkez.key "$TLS_DIR/merkez.key"
+      install -o root -g root -m 0644 merkez.crt "$TLS_DIR/merkez.crt"
+      cd /; rm -rf "$T"; rm -f "$MERKEZ_DIR/ca/ca.srl" )
+  fi
+  install -o root -g root -m 0644 "$MERKEZ_DIR/ca/ca.crt" "$TLS_DIR/ca.crt"
+  install -m 0644 "$SRC_DIR/deploy/rsyslog/damga-uzak.conf" /etc/rsyslog.d/30-damga-uzak.conf
+
+  # Port: kayıtlıysa aynı kalır; yoksa verilen ya da 2514'ten başlayarak boş olan ilk port.
+  ENV_FILE="$CONF_DIR/musteri.env"
+  if [[ -f "$ENV_FILE" ]]; then
+    OLD_PORT="$(. "$ENV_FILE"; echo "$RELP_PORT")"
+    [[ -n "$RELP_PORT" && "$RELP_PORT" != "$OLD_PORT" ]] && warn "Müşterinin portu $OLD_PORT; değiştirmek toplayıcıların yeniden kurulmasını gerektirir. Port değişmedi."
+    RELP_PORT="$OLD_PORT"
+  elif [[ -z "$RELP_PORT" ]]; then
+    used="$(cat /etc/damga-musteri/*/musteri.env 2>/dev/null | sed -n 's/^RELP_PORT=//p' || true)"
+    RELP_PORT=2514
+    while grep -qx "$RELP_PORT" <<<"$used" || ss -ltnH "( sport = :$RELP_PORT )" | grep -q .; do RELP_PORT=$((RELP_PORT + 1)); done
+  else
+    grep -lx "RELP_PORT=$RELP_PORT" /etc/damga-musteri/*/musteri.env >/dev/null 2>&1 && die "Port $RELP_PORT başka bir müşteride kullanılıyor."
+  fi
+  printf 'DOMAIN=%q\nRELP_PORT=%q\n' "$DOMAIN" "$RELP_PORT" > "$ENV_FILE"
+  chmod 0644 "$ENV_FILE"
+  touch "$CONF_DIR/toplayicilar"; chmod 0644 "$CONF_DIR/toplayicilar"
+  /usr/local/sbin/damga-musteri _rsyslog "$MUSTERI"
+  AA_PATH=/var/lib/damga-musteri
+fi
+# Ubuntu'da rsyslog AppArmor ile sınırlıdır; spool dizinlerine yazma izni ekle.
 if [[ -d /etc/apparmor.d/local ]]; then
   AA=/etc/apparmor.d/local/usr.sbin.rsyslogd
   touch "$AA"
-  grep -q '/var/lib/damga/spool' "$AA" || printf '# Damga\n/var/lib/damga/spool/ rw,\n/var/lib/damga/spool/** rwk,\n' >> "$AA"
+  grep -q "^$AA_PATH/ " "$AA" || printf '# Damga\n%s/ rw,\n%s/** rwk,\n' "$AA_PATH" "$AA_PATH" >> "$AA"
   if [[ -f /etc/apparmor.d/usr.sbin.rsyslogd ]] && command -v apparmor_parser >/dev/null; then
     apparmor_parser -r /etc/apparmor.d/usr.sbin.rsyslogd 2>/dev/null || warn "AppArmor profili yeniden yüklenemedi."
   fi
@@ -250,25 +391,49 @@ svc enable rsyslog; svc restart rsyslog
 
 # --------------------------------------------------------------------- PHP-FPM
 say "PHP-FPM havuzu"
-install -m 0644 "$SRC_DIR/deploy/php-fpm/damga.conf" "/etc/php/$PHP_VER/fpm/pool.d/damga.conf"
+if [[ -z "$MUSTERI" ]]; then
+  install -m 0644 "$SRC_DIR/deploy/php-fpm/damga.conf" "/etc/php/$PHP_VER/fpm/pool.d/damga.conf"
+else
+  # Her müşterinin ayrı havuzu: kendi kullanıcısı, kendi dizinleri, kendi geçici dizini.
+  sed -e "s/^\[damga\]/[$POOL]/" -e "s/^user = damga$/user = $APP_USER/" -e "s/^group = damga$/group = $APP_USER/" \
+      -e "s#/run/php/damga.sock#/run/php/$POOL.sock#" \
+      -e "s#^php_admin_value\[open_basedir\].*#php_admin_value[open_basedir] = $APP_DIR/:$CONF_DIR/:$DATA_DIR/:/etc/timezone#" \
+      -e "s#^php_admin_value\[session.save_path\].*#php_admin_value[session.save_path] = $DATA_DIR/sessions#" \
+      "$SRC_DIR/deploy/php-fpm/damga.conf" > "/etc/php/$PHP_VER/fpm/pool.d/$POOL.conf"
+  printf 'php_admin_value[upload_tmp_dir] = %s/tmp\nphp_admin_value[sys_temp_dir] = %s/tmp\nenv[DAMGA_CONFIG] = %s/config.php\nenv[TMPDIR] = %s/tmp\n' \
+    "$DATA_DIR" "$DATA_DIR" "$CONF_DIR" "$DATA_DIR" >> "/etc/php/$PHP_VER/fpm/pool.d/$POOL.conf"
+fi
+php-fpm${PHP_VER} -t >/dev/null 2>&1 || die "PHP-FPM yapılandırması geçersiz. Ayrıntı: sudo php-fpm${PHP_VER} -t"
 svc enable php${PHP_VER}-fpm; svc restart php${PHP_VER}-fpm
 
 # --------------------------------------------------------------------- Nginx + TLS
 say "Nginx"
-if [[ $TLS -eq 1 && ! -f /etc/ssl/damga/damga.crt ]]; then
+CRT="$CERT_BASE.crt"; KEY="$CERT_BASE.key"
+if [[ $TLS -eq 1 ]]; then
   install -d -m 0755 /etc/ssl/damga
-  openssl req -x509 -newkey rsa:3072 -sha256 -days 825 -nodes \
-    -keyout /etc/ssl/damga/damga.key -out /etc/ssl/damga/damga.crt \
-    -subj "/CN=$DOMAIN" -addext "subjectAltName=DNS:$DOMAIN,DNS:localhost,IP:127.0.0.1" 2>/dev/null
-  chmod 0600 /etc/ssl/damga/damga.key
-  echo "    Kendinden imzalı sertifika üretildi. Alan adınız varsa: certbot --nginx -d $DOMAIN"
+  if [[ -n "$TLS_CERT" ]]; then
+    install -m 0644 "$TLS_CERT" "$CRT"; install -m 0600 "$TLS_KEY" "$KEY"
+  elif [[ ! -f "$CRT" ]]; then
+    openssl req -x509 -newkey rsa:3072 -sha256 -days 825 -nodes \
+      -keyout "$KEY" -out "$CRT" \
+      -subj "/CN=$DOMAIN" -addext "subjectAltName=DNS:$DOMAIN,DNS:localhost,IP:127.0.0.1" 2>/dev/null
+    chmod 0600 "$KEY"
+    echo "    Kendinden imzalı sertifika üretildi. Alan adınız varsa: certbot --nginx -d $DOMAIN"
+  fi
 fi
 NGINX_TEMPLATE="$SRC_DIR/deploy/nginx/damga.conf"
 [[ $TLS -eq 0 ]] && NGINX_TEMPLATE="$SRC_DIR/deploy/nginx/damga-http.conf"
-install -m 0644 "$SRC_DIR/deploy/nginx/damga-common.conf" /etc/nginx/snippets/damga-common.conf
-sed "s/__DOMAIN__/$DOMAIN/g" "$NGINX_TEMPLATE" > /etc/nginx/sites-available/damga.conf
-ln -sf /etc/nginx/sites-available/damga.conf /etc/nginx/sites-enabled/damga.conf
+sed "s#/run/php/damga.sock#/run/php/$POOL.sock#" "$SRC_DIR/deploy/nginx/damga-common.conf" > "/etc/nginx/snippets/$SITE-common.conf"
+sed -e "s/__DOMAIN__/$DOMAIN/g" -e "s#/etc/nginx/snippets/damga-common.conf#/etc/nginx/snippets/$SITE-common.conf#" \
+    -e "s#/etc/ssl/damga/damga.crt#$CRT#" -e "s#/etc/ssl/damga/damga.key#$KEY#" \
+    "$NGINX_TEMPLATE" > "/etc/nginx/sites-available/$SITE.conf"
+ln -sf "/etc/nginx/sites-available/$SITE.conf" "/etc/nginx/sites-enabled/$SITE.conf"
 rm -f /etc/nginx/sites-enabled/default
+if [[ -n "$MUSTERI" ]]; then
+  # Bilinmeyen alan adıyla gelen istek hiçbir müşterinin sayfasına düşmesin.
+  install -m 0644 "$SRC_DIR/deploy/nginx/damga-varsayilan.conf" /etc/nginx/sites-available/damga-varsayilan.conf
+  ln -sf /etc/nginx/sites-available/damga-varsayilan.conf /etc/nginx/sites-enabled/00-damga-varsayilan.conf
+fi
 nginx -t -q
 svc enable nginx; svc restart nginx
 
@@ -278,9 +443,13 @@ if [[ $HAS_SYSTEMD -eq 1 ]]; then
   rm -f /etc/systemd/system/damga-notify.service /etc/systemd/system/damga-notify.timer
   install -m 0644 "$SRC_DIR"/deploy/systemd/*.service "$SRC_DIR"/deploy/systemd/*.timer /etc/systemd/system/
   systemctl daemon-reload
-  systemctl enable --now damga-backup.timer damga-run.timer
+  if [[ -z "$MUSTERI" ]]; then
+    systemctl enable --now damga-backup.timer damga-run.timer
+  else
+    systemctl enable --now "damga-backup@$MUSTERI.timer" "damga-run@$MUSTERI.timer"
+  fi
 else
-  warn "systemd yok (konteyner?); zamanlayıcılar atlandı. Elle: sudo -u $SEAL_USER php $APP_DIR/bin/run.php"
+  warn "systemd yok (konteyner?); zamanlayıcılar atlandı. Elle: sudo -u $SEAL_USER env DAMGA_CONFIG=$CONF_DIR/config.php php $APP_DIR/bin/run.php"
 fi
 
 # --------------------------------------------------------------------- Güvenlik duvarı
@@ -288,11 +457,13 @@ if [[ $FIREWALL -eq 1 ]] && command -v ufw >/dev/null; then
   say "Güvenlik duvarı (UFW)"
   ufw allow OpenSSH >/dev/null
   ufw allow 'Nginx Full' >/dev/null
+  PORT_OPEN="$SYSLOG_PORT"; LABEL="Damga syslog"
+  if [[ -n "$MUSTERI" ]]; then PORT_OPEN="$RELP_PORT/tcp"; LABEL="Damga $MUSTERI toplayici"; fi
   if [[ -n "$SYSLOG_FROM" ]]; then
-    ufw allow from "$SYSLOG_FROM" to any port "$SYSLOG_PORT" comment 'Damga syslog' >/dev/null
+    ufw allow from "$SYSLOG_FROM" to any port "${PORT_OPEN%/tcp}" ${MUSTERI:+proto tcp} comment "$LABEL" >/dev/null
   else
-    ufw allow "$SYSLOG_PORT" comment 'Damga syslog' >/dev/null
-    warn "Syslog portu herkese açıldı. Yalnızca cihazlarınıza açmak için: --syslog-from 10.0.0.0/8"
+    ufw allow "$PORT_OPEN" comment "$LABEL" >/dev/null
+    [[ -z "$MUSTERI" ]] && warn "Syslog portu herkese açıldı. Yalnızca cihazlarınıza açmak için: --syslog-from 10.0.0.0/8"
   fi
   ufw --force enable >/dev/null || warn "UFW etkinleştirilemedi."
 fi
@@ -302,19 +473,19 @@ USER_COUNT="$(mariadb -N -B -e "SELECT COUNT(*) FROM \`$DB_NAME\`.users")"
 if [[ "$USER_COUNT" == "0" ]]; then
   if [[ $DEMO -eq 1 ]]; then
     say "Demo verisi yükleniyor"
-    runuser -u "$SEAL_USER" -- php "$APP_DIR/bin/seed-demo.php"
+    as_seal php "$APP_DIR/bin/seed-demo.php"
   elif [[ -n "$ADMIN_EMAIL" ]]; then
     say "İlk yönetici"
-    runuser -u "$APP_USER" -- php "$APP_DIR/bin/create-user.php" "$ADMIN_EMAIL" "$ADMIN_NAME" admin
+    as_app php "$APP_DIR/bin/create-user.php" "$ADMIN_EMAIL" "$ADMIN_NAME" admin
   else
-    warn "Yönetici açılmadı. Şunu çalıştırın: sudo -u $APP_USER php $APP_DIR/bin/create-user.php e-posta \"Ad\" admin"
+    warn "Yönetici açılmadı. Şunu çalıştırın: sudo -u $APP_USER env DAMGA_CONFIG=$CONF_DIR/config.php php $APP_DIR/bin/create-user.php e-posta \"Ad\" admin"
   fi
 fi
 
 if [[ $HAS_SYSTEMD -eq 1 && -f "$CONF_DIR/tsa-provider.php" ]]; then
   say "Zaman damgası sağlayıcısı deneniyor"
-  if runuser -u "$SEAL_USER" -- php "$APP_DIR/bin/tsa-test.php"; then :; else
-    warn "Sağlayıcıdan deneme damgası alınamadı. Ayrıntı yukarıda; düzelttikten sonra: sudo -u $SEAL_USER php $APP_DIR/bin/tsa-test.php"
+  if as_seal php "$APP_DIR/bin/tsa-test.php"; then :; else
+    warn "Sağlayıcıdan deneme damgası alınamadı. Ayrıntı yukarıda; düzelttikten sonra: sudo -u $SEAL_USER env DAMGA_CONFIG=$CONF_DIR/config.php php $APP_DIR/bin/tsa-test.php"
   fi
 fi
 
@@ -322,11 +493,21 @@ IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 if [[ ! -f "$CONF_DIR/tsa-provider.php" ]] && ! grep -Eq "'mode' *=> *'(kamusm|rfc3161)'" "$CONF_DIR/config.php"; then
   printf '\n\033[1;31m[!] KURULUM TAMAMLANMADI: zaman damgası sağlayıcısı tanımlı değil.\033[0m\n' >&2
   echo "    Şu an yalnızca deneme amaçlı yerel damga kullanılıyor; nitelikli zaman damgası değildir." >&2
-  echo "    Kamu SM için:  sudo DAMGA_TSA_PASSWORD='...' ./deploy/install.sh --kamusm-id NO --tsa-ca kamusm-kok.pem" >&2
-  echo "    Diğer sağlayıcı: sudo ./deploy/install.sh --tsa-url https://... --tsa-name \"Ad\" --tsa-ca kok.pem" >&2
+  if [[ -n "$MUSTERI" ]]; then
+    echo "    Kamu SM için:  sudo DAMGA_TSA_PASSWORD='...' damga-musteri ekle $MUSTERI --domain $DOMAIN --kamusm-id NO --tsa-ca kamusm-kok.pem" >&2
+  else
+    echo "    Kamu SM için:  sudo DAMGA_TSA_PASSWORD='...' ./deploy/install.sh --kamusm-id NO --tsa-ca kamusm-kok.pem" >&2
+    echo "    Diğer sağlayıcı: sudo ./deploy/install.sh --tsa-url https://... --tsa-name \"Ad\" --tsa-ca kok.pem" >&2
+  fi
 fi
 say "Kurulum tamam"
 echo "    Adres:   $SCHEME://$DOMAIN/   (ya da $SCHEME://${IP:-sunucu-ip}/)"
-echo "    Syslog:  ${IP:-sunucu-ip} UDP/TCP $SYSLOG_PORT · gelen kayıtlar $DATA_DIR/spool"
+if [[ -n "$MUSTERI" ]]; then
+  echo "    Müşteri: $MUSTERI · toplayıcı portu $RELP_PORT (RELP + TLS) · gelen kayıtlar $DATA_DIR/spool"
+  echo "    Sıradaki adım, müşterinin ağına toplayıcı kurmak:"
+  echo "      sudo damga-musteri toplayici-ekle $MUSTERI merkezofis"
+else
+  echo "    Syslog:  ${IP:-sunucu-ip} UDP/TCP $SYSLOG_PORT · gelen kayıtlar $DATA_DIR/spool"
+fi
 echo "    Arşiv:   $DATA_DIR/archive (bu dizini ayrıca yedekleyin)"
 echo "    Ayarlar: $CONF_DIR/config.php · Veritabanı yedekleri: $BACKUP_DIR"

@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Damga Toplayıcı kurulumu. Müşterinin ağındaki Ubuntu/Debian makinede, paket klasöründen:
+#
+#   sudo ./damga-toplayici/kur.sh [--port 514] [--izin 192.168.1.0/24] [--kuyruk 20g]
+#
+#   --port N        Cihazların log göndereceği port, UDP ve TCP (varsayılan: 514)
+#   --izin CIDR     UFW açıksa portu yalnızca bu ağa aç (ör. cihazların bulunduğu ağ)
+#   --kuyruk BOYUT  Merkeze ulaşılamadığında diskte bekletilecek en fazla kayıt (varsayılan: 20g)
+#
+# Tekrar çalıştırmak güvenlidir: sertifikaları ve ayarı yeniler.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PORT=514; IZIN=""; KUYRUK=20g
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --port)   PORT="$2"; shift 2 ;;
+    --izin)   IZIN="$2"; shift 2 ;;
+    --kuyruk) KUYRUK="$2"; shift 2 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    *) echo "Bilinmeyen seçenek: $1" >&2; exit 2 ;;
+  esac
+done
+say()  { printf '\n\033[1;34m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
+
+[[ $EUID -eq 0 ]] || die "root olarak çalıştırın: sudo $0"
+[[ "$PORT" =~ ^[0-9]+$ ]] || die "Geçersiz port: $PORT"
+[[ "$KUYRUK" =~ ^[0-9]+[kmgKMG]?$ ]] || die "Geçersiz kuyruk boyutu: $KUYRUK"
+for f in ayar.env ca.crt toplayici.crt toplayici.key toplayici.conf; do
+  [[ -f "$DIR/$f" ]] || die "Paket eksik: $f"
+done
+. "$DIR/ayar.env"
+[[ "$MUSTERI" =~ ^[a-z][a-z0-9]{1,15}$ && "$TOPLAYICI" =~ ^[a-z0-9-]+$ && "$MERKEZ_PORT" =~ ^[0-9]+$ \
+   && "$MERKEZ_ADRES" =~ ^[A-Za-z0-9.:-]+$ && "$MERKEZ_ADI" =~ ^[A-Za-z0-9.-]+$ ]] || die "ayar.env geçersiz."
+
+say "Paketler"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends rsyslog rsyslog-relp rsyslog-openssl openssl ca-certificates >/dev/null
+
+say "Sertifikalar"
+openssl verify -CAfile "$DIR/ca.crt" "$DIR/toplayici.crt" >/dev/null || die "Toplayıcı sertifikası pakettaki kökle doğrulanamadı."
+T=/etc/rsyslog.d/damga-toplayici
+install -d -o root -g syslog -m 0750 "$T"
+install -o root -g root   -m 0644 "$DIR/ca.crt" "$T/ca.crt"
+install -o root -g root   -m 0644 "$DIR/toplayici.crt" "$T/toplayici.crt"
+# rsyslog yetkisini syslog kullanıcısına düşürdükten sonra da okuyabilmeli.
+install -o root -g syslog -m 0640 "$DIR/toplayici.key" "$T/toplayici.key"
+echo "    $(openssl x509 -in "$T/toplayici.crt" -noout -subject -enddate | paste -sd' ' -)"
+
+say "rsyslog (UDP/TCP $PORT → $MERKEZ_ADRES:$MERKEZ_PORT)"
+if grep -RlsE '^[^#]*(imudp|imtcp)' /etc/rsyslog.conf /etc/rsyslog.d/*.conf | grep -v '20-damga-toplayici.conf' | grep -q .; then
+  warn "Başka bir yapılandırma da imudp/imtcp yüklüyor; aynı modül iki kez yüklenemez:"
+  grep -RlsE '^[^#]*(imudp|imtcp)' /etc/rsyslog.conf /etc/rsyslog.d/*.conf | grep -v '20-damga-toplayici.conf' >&2
+  die "O satırları kapatıp yeniden çalıştırın."
+fi
+sed -e "s/__MUSTERI__/$MUSTERI/g" -e "s/__TOPLAYICI__/$TOPLAYICI/g" \
+    -e "s/__MERKEZ_ADRES__/$MERKEZ_ADRES/g" -e "s/__MERKEZ_PORT__/$MERKEZ_PORT/g" -e "s/__MERKEZ_ADI__/$MERKEZ_ADI/g" \
+    -e "s/__PORT__/$PORT/g" -e "s/__KUYRUK__/$KUYRUK/g" \
+    "$DIR/toplayici.conf" > /etc/rsyslog.d/20-damga-toplayici.conf
+chmod 0644 /etc/rsyslog.d/20-damga-toplayici.conf
+rsyslogd -N1 >/dev/null 2>&1 || { rsyslogd -N1 2>&1 | tail -5 >&2; die "rsyslog yapılandırması geçersiz."; }
+systemctl enable rsyslog >/dev/null 2>&1 || true
+systemctl restart rsyslog
+
+if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+  say "Güvenlik duvarı"
+  if [[ -n "$IZIN" ]]; then
+    ufw allow from "$IZIN" to any port "$PORT" comment 'Damga toplayici' >/dev/null
+  else
+    ufw allow "$PORT" comment 'Damga toplayici' >/dev/null
+    warn "Port $PORT herkese açıldı. Yalnızca cihazlarınıza açmak için: --izin 192.168.1.0/24"
+  fi
+fi
+
+say "Merkeze bağlantı deneniyor"
+if timeout 10 openssl s_client -connect "$MERKEZ_ADRES:$MERKEZ_PORT" -CAfile "$T/ca.crt" \
+     -cert "$T/toplayici.crt" -key "$T/toplayici.key" -verify_return_error -verify_hostname "$MERKEZ_ADI" -brief </dev/null >/dev/null 2>&1; then
+  echo "    TLS bağlantısı kuruldu: $MERKEZ_ADRES:$MERKEZ_PORT ($MERKEZ_ADI)"
+else
+  warn "Merkeze bağlanılamadı ($MERKEZ_ADRES:$MERKEZ_PORT). Kayıtlar diskte bekletilir; ağ ve güvenlik duvarını kontrol edin."
+fi
+IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+say "Kurulum tamam"
+echo "    Cihazlarınızı syslog'u ${IP:-bu makine} adresine, $PORT portuna (UDP ya da TCP) gönderecek şekilde ayarlayın."
+echo "    Kayıtlar merkezde, cihazın iç IP adresiyle görünür. Makinenin saatinin doğru olması (NTP) şarttır."
+echo "    Bu paketteki toplayici.key özel anahtardır; kurulumdan sonra paketi silin."
