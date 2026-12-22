@@ -436,6 +436,17 @@ rm -f /etc/nginx/sites-enabled/default
 if [[ -n "$MUSTERI" ]]; then
   # Bilinmeyen alan adıyla gelen istek hiçbir müşterinin sayfasına düşmesin.
   install -m 0644 "$SRC_DIR/deploy/nginx/damga-varsayilan.conf" /etc/nginx/sites-available/damga-varsayilan.conf
+  # ssl_reject_handshake Nginx 1.19.4 ile geldi; Ubuntu 22.04'te 1.18 var. Orada
+  # boş bir sertifikayla el sıkışılır ve bağlantı yanıtsız kapatılır.
+  NGINX_VER="$(nginx -v 2>&1 | sed -n 's#.*nginx/\([0-9.]*\).*#\1#p')"
+  if [[ "$(printf '%s\n' 1.19.4 "$NGINX_VER" | sort -V | head -1)" != "1.19.4" ]]; then
+    if [[ ! -f "$MERKEZ_DIR/bos.key" ]]; then
+      ( umask 077; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -sha256 -nodes -days 7300 \
+          -subj "/CN=gecersiz.invalid" -keyout "$MERKEZ_DIR/bos.key" -out "$MERKEZ_DIR/bos.crt" 2>/dev/null )
+    fi
+    sed -i "s#^\( *\)ssl_reject_handshake on;#\1ssl_certificate $MERKEZ_DIR/bos.crt;\n\1ssl_certificate_key $MERKEZ_DIR/bos.key;\n\1return 444;#" \
+      /etc/nginx/sites-available/damga-varsayilan.conf
+  fi
   ln -sf /etc/nginx/sites-available/damga-varsayilan.conf /etc/nginx/sites-enabled/00-damga-varsayilan.conf
 fi
 nginx -t -q
