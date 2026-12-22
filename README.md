@@ -6,7 +6,7 @@
 
 Syslog ile toplama · Günlük SHA-256 mühür ve zincir · Saatlik ara mühür · RFC 3161 / Kamu SM zaman damgası · Düzenli doğrulama · Talep üzerine paket
 
-[![CI](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml) ![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.4.0-4338ca) ![PHP](https://img.shields.io/badge/PHP-8.1%20%7C%208.3-777bb4?logo=php&logoColor=white) ![MariaDB](https://img.shields.io/badge/MariaDB-10.6%20%7C%2010.11-003545?logo=mariadb&logoColor=white) ![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04_LTS-e95420?logo=ubuntu&logoColor=white) [![Lisans](https://img.shields.io/badge/lisans-MIT-4338ca)](LICENSE)
+[![CI](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml) ![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.4.1-4338ca) ![PHP](https://img.shields.io/badge/PHP-8.1%20%7C%208.3-777bb4?logo=php&logoColor=white) ![MariaDB](https://img.shields.io/badge/MariaDB-10.6%20%7C%2010.11-003545?logo=mariadb&logoColor=white) ![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04_LTS-e95420?logo=ubuntu&logoColor=white) [![Lisans](https://img.shields.io/badge/lisans-MIT-4338ca)](LICENSE)
 
 <br>
 
