@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Çok müşterili kurulumun uçtan uca denemesi (root, Ubuntu 24.04, depo klasöründen):
+# Çok müşterili kurulumun uçtan uca denemesi (root, Ubuntu 24.04 ya da 22.04, depo klasöründen):
 #
 #   sudo ./tests/cok-musteri.sh
 #

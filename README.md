@@ -6,7 +6,7 @@
 
 Syslog ile toplama · Günlük SHA-256 mühür ve zincir · Saatlik ara mühür · RFC 3161 / Kamu SM zaman damgası · Düzenli doğrulama · Talep üzerine paket
 
-[![CI](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml) ![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.4.0-4338ca) ![PHP](https://img.shields.io/badge/PHP-8.3-777bb4?logo=php&logoColor=white) ![MariaDB](https://img.shields.io/badge/MariaDB-10.11-003545?logo=mariadb&logoColor=white) ![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04_LTS-e95420?logo=ubuntu&logoColor=white) [![Lisans](https://img.shields.io/badge/lisans-MIT-4338ca)](LICENSE)
+[![CI](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml) ![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.4.0-4338ca) ![PHP](https://img.shields.io/badge/PHP-8.1%20%7C%208.3-777bb4?logo=php&logoColor=white) ![MariaDB](https://img.shields.io/badge/MariaDB-10.6%20%7C%2010.11-003545?logo=mariadb&logoColor=white) ![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04_LTS-e95420?logo=ubuntu&logoColor=white) [![Lisans](https://img.shields.io/badge/lisans-MIT-4338ca)](LICENSE)
 
 <br>
 
@@ -25,7 +25,7 @@ Syslog ile toplama · Günlük SHA-256 mühür ve zincir · Saatlik ara mühür 
 
 Damga, güvenlik duvarı, DHCP sunucusu ve hotspot cihazlarının syslog kayıtlarını bir Ubuntu sunucusunda toplar. Her günün kaydını gün kapanınca sıkıştırır, SHA-256 ile özetler, bir önceki güne zincirler ve zaman damgası alır. Arşivi düzenli olarak doğrular, saklama süresi dolanları siler ve yetkili makam talep ettiğinde IP ya da MAC adresiyle süzülmüş, bağımsız doğrulanabilir bir paket hazırlar.
 
-PHP 8.3 + MariaDB + rsyslog ile yazıldı. Framework, Composer bağımlılığı ve CDN yok. Ubuntu Server 24.04 üzerinde tek komutla kurulur.
+PHP + MariaDB + rsyslog ile yazıldı. Framework, Composer bağımlılığı ve CDN yok. Ubuntu Server 24.04 ve 22.04 üzerinde tek komutla kurulur.
 
 > **Kullanım kılavuzu:** [Damga-Kullanim-Kilavuzu.pdf](docs/kilavuz/Damga-Kullanim-Kilavuzu.pdf) (32 sayfa, A4). Kavramlar, roller, cihazları bağlama, kaynaklar, mühürlü günler, zaman damgası, doğrulama, kayıt talebini karşılama, paketin bağımsız doğrulanması, saklama, uyarılar, yönetim, önerilen çalışma düzeni ve sık sorulan sorular.
 >
@@ -221,7 +221,7 @@ Sessiz kaynak kırmızı satırla, tanımlanmamış kaynak "Tanımsız" etiketiy
 
 | | En az | Önerilen |
 |---|---|---|
-| İşletim sistemi | Ubuntu Server 24.04 LTS (64 bit) | Aynı, güncel yamalarla |
+| İşletim sistemi | Ubuntu Server 24.04 ya da 22.04 LTS (64 bit) | Aynı, güncel yamalarla |
 | İşlemci | 1 vCPU | 2 vCPU |
 | Bellek | 1 GB | 2 GB |
 | Disk | 20 GB | Günlük sıkıştırılmış kayıt boyutu × 730 + %30 |
@@ -232,7 +232,7 @@ Disk hesabı için: sıkıştırılmış kayıtlar genellikle ham boyutun %10–
 
 ### 1. Sunucuyu hazırlama
 
-Ubuntu Server 24.04 kurun, SSH'yi açın ve sistemi güncelleyin:
+Ubuntu Server 24.04 (ya da 22.04) kurun, SSH'yi açın ve sistemi güncelleyin:
 
 ```bash
 sudo apt-get update && sudo apt-get -y upgrade
@@ -287,7 +287,7 @@ Zaman damgası sağlayıcısı olmadan da kurulur, ama panelde **"Kurulum tamaml
 
 **Betiğin yaptıkları**
 
-1. Nginx, PHP-FPM 8.3 (`mysql`, `mbstring`, `intl`, `xml`, `zip`), MariaDB ve rsyslog'u Ubuntu depolarından kurar.
+1. Nginx, PHP-FPM (24.04'te 8.3, 22.04'te 8.1; `mysql`, `mbstring`, `intl`, `xml`, `zip`), MariaDB ve rsyslog'u Ubuntu depolarından kurar.
 2. İki sistem kullanıcısı açar:
    - `damga`: web uygulaması. Arşivi okur, **yazamaz**; zaman damgası anahtarını okuyamaz.
    - `damga-seal`: zamanlayıcı. Arşive yazar ve zaman damgası anahtarını okur.

@@ -21,7 +21,7 @@ hotspot         ┘                      otela.damga.ornek.com   ← müşterini
 
 ## Kurulum
 
-Gereksinimler normal kurulumla aynı: temiz bir Ubuntu Server 24.04, alan adları, saat dilimi `Europe/Istanbul`. Toplayıcıların bağlanacağı portların (2514'ten başlar) internete açık olması gerekir.
+Gereksinimler normal kurulumla aynı: temiz bir Ubuntu Server 24.04 ya da 22.04, alan adları, saat dilimi `Europe/Istanbul`. Toplayıcıların bağlanacağı portların (2514'ten başlar) internete açık olması gerekir.
 
 ### 1. İlk müşteri
 
@@ -107,7 +107,7 @@ Kullanıcılar: `damga-otela` (web), `damga-otela-s` (mühürleme), `damga-merke
 
 ## Neler denendi
 
-Ubuntu 24.04 üzerinde iki müşteri ve üç toplayıcıyla:
+Ubuntu 24.04 ve 22.04 üzerinde iki müşteri ve üç toplayıcıyla:
 
 - Her müşterinin kaydı yalnızca kendi dizinine yazıldı. Başka müşterinin geçerli sertifikasıyla bağlanma reddedildi, kayıt hiçbir yere yazılmadı.
 - Merkez kapalıyken gönderilen 10 kaydın 10'u merkez açılınca ulaştı.

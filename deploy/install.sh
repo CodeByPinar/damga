@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Damga — Ubuntu Server 24.04 LTS kurulum betiği.
+# Damga — Ubuntu Server 24.04 / 22.04 LTS kurulum betiği.
 #
-# Temiz bir Ubuntu 24.04 üzerinde Nginx + PHP-FPM 8.3 + MariaDB + rsyslog kurar,
+# Temiz bir Ubuntu üzerinde Nginx + PHP-FPM (24.04: 8.3, 22.04: 8.1) + MariaDB + rsyslog kurar,
 # Damga'yı /opt/damga altına yerleştirir, syslog dinleyicisini ve
 # mühürleme zamanlayıcısını açar.
 # İdempotenttir: tekrar çalıştırmak mevcut kurulumu bozmaz, yalnızca
@@ -46,7 +46,7 @@
 set -euo pipefail
 
 APP_DIR=/opt/damga
-PHP_VER=8.3
+PHP_VER=8.3   # Ubuntu 22.04 ise aşağıda 8.1 olur
 
 DOMAIN=""
 ADMIN_EMAIL=""
@@ -147,7 +147,11 @@ as_seal() { runuser -u "$SEAL_USER" -- env DAMGA_CONFIG="$CONF_DIR/config.php" "
 
 [[ $EUID -eq 0 ]] || die "root olarak çalıştırın: sudo $0"
 . /etc/os-release
-[[ "${ID}" == "ubuntu" && "${VERSION_ID}" == "24.04" ]] || warn "Ubuntu 24.04 bekleniyordu, bulunan: ${PRETTY_NAME}. Devam ediliyor."
+case "${ID}-${VERSION_ID:-}" in
+  ubuntu-24.04) PHP_VER=8.3 ;;
+  ubuntu-22.04) PHP_VER=8.1 ;;
+  *) warn "Ubuntu 24.04 ya da 22.04 bekleniyordu, bulunan: ${PRETTY_NAME}. Devam ediliyor." ;;
+esac
 [[ -f "$SRC_DIR/public/index.php" ]] || die "Damga kaynak kodu bulunamadı: $SRC_DIR"
 HAS_SYSTEMD=0; [[ -d /run/systemd/system ]] && HAS_SYSTEMD=1
 

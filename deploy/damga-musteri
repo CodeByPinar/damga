@@ -32,6 +32,7 @@ ROOT_DATA=/var/lib/damga-musteri
 MERKEZ_DIR=/etc/damga-merkez
 TLS_DIR=/etc/rsyslog.d/damga-tls
 PHP_VER=8.3
+[[ "$(. /etc/os-release; echo "$ID-${VERSION_ID:-}")" == "ubuntu-22.04" ]] && PHP_VER=8.1
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 SRC_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
