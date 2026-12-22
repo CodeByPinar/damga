@@ -2,8 +2,7 @@
 Description=Damga Merkez - 15 dakikada bir durum denetimi
 
 [Timer]
-OnBootSec=5min
-OnUnitActiveSec=15min
+OnCalendar=*:0/15
 Persistent=true
 
 [Install]

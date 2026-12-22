@@ -460,8 +460,10 @@ if [[ $HAS_SYSTEMD -eq 1 ]]; then
   systemctl daemon-reload
   if [[ -z "$MUSTERI" ]]; then
     systemctl enable --now damga-backup.timer damga-run.timer
+    systemctl restart damga-run.timer
   else
     systemctl enable --now "damga-backup@$MUSTERI.timer" "damga-run@$MUSTERI.timer"
+    systemctl restart "damga-run@$MUSTERI.timer"
   fi
 else
   warn "systemd yok (konteyner?); zamanlayıcılar atlandı. Elle: sudo -u $SEAL_USER env DAMGA_CONFIG=$CONF_DIR/config.php php $APP_DIR/bin/run.php"

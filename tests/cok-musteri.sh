@@ -101,6 +101,7 @@ damga-musteri durdur $B >/dev/null 2>&1; sleep 2
 chkn "durdurulan müşterinin portu kapandı" "ss -ltn | grep -q ':$PB '"
 damga-musteri baslat $B >/dev/null 2>&1; sleep 2
 chk "başlatılan müşterinin portu açık" "ss -ltn | grep -q ':$PB '"
+chk "başlatılan müşterinin zamanlayıcısı planlandı" "systemctl show -p NextElapseUSecRealtime --value damga-run@$B.timer | grep -q :"
 damga-musteri toplayici-sil $A ofis >/dev/null; sleep 20
 logger -n 127.0.0.1 -P 5514 -d -t fw "silinen toplayicidan"; sleep 5
 chkn "silinen toplayıcının kaydı kabul edilmedi" "grep -q 'silinen toplayicidan' $FA"

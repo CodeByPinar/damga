@@ -2,8 +2,8 @@
 Description=Damga (%i) - 10 dakikada bir muhurleme ve dogrulama
 
 [Timer]
-OnBootSec=2min
-OnUnitActiveSec=10min
+# Takvimle: durdurulup yeniden başlatılınca da planlanır (OnUnitActiveSec planlanmıyordu).
+OnCalendar=*:0/10
 RandomizedDelaySec=60
 Persistent=true
 

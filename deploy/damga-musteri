@@ -216,6 +216,8 @@ case "$cmd" in
       fi
     done
     restart_rsyslog
+    # Değişen zamanlayıcı tanımları çalışanlara da geçsin; durdurulmuş müşteriler kapalı kalır.
+    systemctl try-restart "damga-run@*.timer" damga-merkez.timer 2>/dev/null || true
     systemctl restart php$PHP_VER-fpm
     say "Güncelleme bitti$([[ $failed -gt 0 ]] && echo ": $failed müşteride hata var")."
     [[ $failed -eq 0 ]]
