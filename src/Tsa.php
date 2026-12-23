@@ -160,10 +160,19 @@ final class Tsa
             // Yanıt bu isteğe mi ait: özet ve tek kullanımlık sayı (nonce) istekle karşılaştırılır.
             self::run(['openssl', 'ts', '-verify', '-queryfile', "$tmp/q.tsq", '-in', "$tmp/r.tsr", '-CAfile', self::requireCa()]);
             $info = self::info("$tmp/r.tsr");
-            if (!@rename("$tmp/r.tsr", $tokenFile) && !copy("$tmp/r.tsr", $tokenFile)) {
-                throw new \RuntimeException("Damga dosyası yazılamadı: $tokenFile");
+            // Arşivde hazırlanıp tek adımda yerine konur: state ve archive ayrı bağlama
+            // noktası olabilir (systemd ReadWritePaths) ve kayıtsız kalmış eski dosya 0440'tır.
+            $part = "$tokenFile.part";
+            try {
+                if (!copy("$tmp/r.tsr", $part) || !rename($part, $tokenFile)) {
+                    throw new \RuntimeException("Damga dosyası yazılamadı: $tokenFile");
+                }
+            } finally {
+                if (is_file($part)) {
+                    unlink($part);
+                }
             }
-            // Geçici dizinden taşınan dosya damga-seal grubunda kalır; web
+            // Yeni dosya damga-seal grubunda kalabilir; web
             // uygulamasının (indirme, dışa aktarım) okuyabilmesi için arşiv
             // dizininin grubuna (damga) alınır.
             $g = @filegroup(dirname($tokenFile));

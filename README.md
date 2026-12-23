@@ -545,7 +545,7 @@ SQL
 DAMGA_TEST_DB_HOST=localhost DAMGA_CONFIG=tests/config.test.php php tests/run.php
 ```
 
-119 entegrasyon testi gerçek bir MariaDB'ye ve `openssl` komutuna karşı çalışır: mühür ve zincir, tetikleyiciler, yerel zaman damgası, ara mühür (açık dosyada ve mühürlü günde değişikliğin bulunması, paketteki ara mühürün bağımsız doğrulanması), Kamu SM kimlik başlığının `openssl` ile çapraz doğrulanması ve sahte bir Kamu SM sunucusuyla uçtan uca damga, değiştirilen / silinen dosyanın doğrulamada bulunması, saklama, dışa aktarım paketinin bağımsız doğrulanması, IP ve MAC süzgeçleri, uyarılar, sayfalar ve yetkiler. CI ayrıca temiz bir Ubuntu 24.04 üzerinde `install.sh`'yi demo verisiyle çalıştırır, syslog ile kayıt gönderip spool'a düştüğünü ve arşiv izinlerini denetler.
+120 entegrasyon testi gerçek bir MariaDB'ye ve `openssl` komutuna karşı çalışır: mühür ve zincir, tetikleyiciler, yerel zaman damgası, ara mühür (açık dosyada ve mühürlü günde değişikliğin bulunması, paketteki ara mühürün bağımsız doğrulanması), Kamu SM kimlik başlığının `openssl` ile çapraz doğrulanması ve sahte bir Kamu SM sunucusuyla uçtan uca damga, değiştirilen / silinen dosyanın doğrulamada bulunması, saklama, dışa aktarım paketinin bağımsız doğrulanması, IP ve MAC süzgeçleri, uyarılar, sayfalar ve yetkiler. CI ayrıca temiz bir Ubuntu 24.04 üzerinde `install.sh`'yi demo verisiyle çalıştırır, syslog ile kayıt gönderip spool'a düştüğünü ve arşiv izinlerini denetler.
 
 ## Güvenlik
 

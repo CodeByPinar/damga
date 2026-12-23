@@ -314,6 +314,23 @@ test('yanlış parolada damga alınmaz, hata kaydedilir', function () use ($root
     Tsa::resetSecret();
     ok(Sealer::stamp() >= 1);
 });
+test('kaydı yapılamamış damga dosyası kuyruğu durdurmaz, damga yeniden alınır', function () use ($put, $day) {
+    $put('10.0.0.2', $day(20), ['kayıtsız damga']);
+    $put('10.0.0.2', $day(21), ['sonraki gün']);
+    Sealer::seal(null, 0);
+    $wait = Db::all('SELECT s.* FROM seals s LEFT JOIN stamps t ON t.seal_id = s.id WHERE t.id IS NULL ORDER BY s.id');
+    ok(count($wait) === 2);
+    // Damga alındı ama veritabanına yazılamadan süreç durdu.
+    Tsa::stamp($wait[0]['sha256'], Store::archivePath(Store::tokenRel($wait[0]['file_path'])));
+    $errs = [];
+    ok(Sealer::stamp(500, $errs) === 2 && !$errs, implode(';', $errs));
+    foreach ($wait as $s) {
+        $t = Db::one('SELECT * FROM stamps WHERE seal_id = ?', [$s['id']]);
+        $p = Store::archivePath($t['token_path']);
+        ok(hash_file('sha256', $p) === $t['token_sha256']);
+        Tsa::verify($s['sha256'], $p);
+    }
+});
 test('tanımsız müşteri numarasında sunucunun mesajı görünür', function () use ($root) {
     Config::set('tsa.customer_id', '999');
     throws(fn () => Tsa::stamp(hash('sha256', 'y'), "$root/y.tsr"), 'User 999 is not known');
@@ -359,6 +376,9 @@ test('gün mühürlenince dosyanın ara mühürlerle başladığı doğrulanır'
     ok(Checkpoint::verifySeal($s, Store::archivePath($s['file_path'])) === [] && Checkpoint::forSeal($s)['n'] === 2);
 });
 test('ara mühürler zaman damgası alır ve doğrulanır', function () use ($cp2) {
+    // Biri alınmış ama kaydı yapılamamış olsun.
+    $c = Db::one('SELECT sha256, file_path FROM checkpoints WHERE id = ?', [$cp2]);
+    Tsa::stamp($c['sha256'], Store::archivePath(preg_replace('/\.txt$/', '.tsr', $c['file_path'])));
     $errs = [];
     ok(Checkpoint::stamp(200, $errs) >= 2 && !$errs, implode(';', $errs));
     Sealer::stamp();
