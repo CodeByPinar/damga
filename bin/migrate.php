@@ -8,12 +8,18 @@ declare(strict_types=1);
 
 require __DIR__ . '/../src/bootstrap.php';
 
+use Damga\Config;
+use Damga\Crypt;
 use Damga\Db;
 
 if (PHP_SAPI !== 'cli') {
     exit(1);
 }
 
+if (!is_array(Config::get('db_migrate'))) {
+    fwrite(STDERR, "Şema hesabı okunamadı. Ayar yalnızca root'un okuduğu migrate.php dosyasında; root olarak çalıştırın.\n");
+    exit(1);
+}
 $pdo = Db::connect('db_migrate');
 $pdo->exec('CREATE TABLE IF NOT EXISTS schema_migrations (
     name VARCHAR(100) NOT NULL PRIMARY KEY,
@@ -44,6 +50,9 @@ foreach ($files as $file) {
     $applied++;
 }
 
+if ($n = Crypt::encryptExisting($pdo)) {
+    echo "$n kullanıcının 2FA anahtarı şifrelendi.\n";
+}
 echo $applied ? "$applied migration uygulandı.\n" : "Veritabanı güncel.\n";
 
 /**

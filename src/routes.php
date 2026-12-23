@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 use Damga\Audit;
 use Damga\Auth;
+use Damga\Crypt;
 use Damga\Db;
 use Damga\HttpError;
 use Damga\Mailer;
@@ -134,9 +135,7 @@ return [
             if (!filter_var($email, FILTER_VALIDATE_EMAIL) || $name === '' || !isset(ROLES[$role])) {
                 throw new \DomainException('Geçerli e-posta, ad ve rol girin.');
             }
-            if (mb_strlen($pass) < 12) {
-                throw new \DomainException('Parola en az 12 karakter olmalı.');
-            }
+            Auth::checkNewPassword($pass);
             if (Db::value('SELECT 1 FROM users WHERE email = ?', [$email])) {
                 throw new \DomainException('Bu e-posta zaten kayıtlı.');
             }
@@ -160,12 +159,13 @@ return [
                 throw new \DomainException('Kendi yönetici yetkinizi kaldıramazsınız.');
             }
             $pass = (string) ($_POST['password'] ?? '');
-            if ($pass !== '' && mb_strlen($pass) < 12) {
-                throw new \DomainException('Parola en az 12 karakter olmalı.');
+            if ($pass !== '') {
+                Auth::checkNewPassword($pass);
             }
             Db::exec('UPDATE users SET role = ?, is_active = ? WHERE id = ?', [$role, $active, $target['id']]);
             if ($pass !== '') {
                 Db::exec('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($pass, PASSWORD_DEFAULT), $target['id']]);
+                Auth::revokeSessions((int) $target['id'], true);
             }
             Audit::log('user.update', 'user', (string) $target['id'], ['role' => $role, 'active' => $active, 'password_reset' => $pass !== '']);
             flash('ok', "{$target['name']} güncellendi.");
@@ -227,21 +227,18 @@ return [
     ['POST', '/me/password', static function () {
         $u = Auth::requireLogin();
         guard(static function () use ($u) {
-            $row = Db::one('SELECT password_hash FROM users WHERE id = ?', [$u['id']]);
-            if (!password_verify((string) ($_POST['current'] ?? ''), $row['password_hash'])) {
+            if (!Auth::confirmPassword((int) $u['id'], (string) ($_POST['current'] ?? ''))) {
                 throw new \DomainException('Mevcut parola hatalı.');
             }
             $new = (string) ($_POST['new'] ?? '');
-            if (mb_strlen($new) < 12) {
-                throw new \DomainException('Yeni parola en az 12 karakter olmalı.');
-            }
+            Auth::checkNewPassword($new, 'Yeni parola');
             if ($new !== (string) ($_POST['confirm'] ?? '')) {
                 throw new \DomainException('Yeni parolalar eşleşmiyor.');
             }
             Db::exec('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($new, PASSWORD_DEFAULT), $u['id']]);
-            session_regenerate_id(true);
+            Auth::revokeSessions((int) $u['id'], true);
             Audit::log('user.password_change', 'user', (string) $u['id']);
-            flash('ok', 'Parola değiştirildi.');
+            flash('ok', 'Parola değiştirildi. Diğer cihazlardaki oturumlarınız kapatıldı.');
         }, '/me/security');
     }],
 
@@ -253,8 +250,10 @@ return [
             if ($step === null) {
                 throw new \DomainException('Kod doğrulanamadı. Uygulamadaki güncel 6 haneli kodu girin.');
             }
-            Db::exec('UPDATE users SET totp_secret = ?, totp_enabled = 1, totp_last_step = ? WHERE id = ?', [$secret, $step, $u['id']]);
+            Db::exec('UPDATE users SET totp_secret = ?, totp_enabled = 1, totp_last_step = ? WHERE id = ?',
+                [Crypt::encrypt($secret, 'totp:' . $u['id']), $step, $u['id']]);
             unset($_SESSION['totp_setup']);
+            Auth::revokeSessions((int) $u['id'], true);
             Audit::log('user.2fa_enable', 'user', (string) $u['id']);
             flash('ok', 'İki aşamalı doğrulama etkin.');
         }, '/me/security');
@@ -266,11 +265,11 @@ return [
             if (setting('require_2fa', '0') === '1' && in_array($u['role'], ['admin', 'operator'], true)) {
                 throw new \DomainException('Kurum politikası gereği rolünüz için 2FA kapatılamaz.');
             }
-            $row = Db::one('SELECT password_hash FROM users WHERE id = ?', [$u['id']]);
-            if (!password_verify((string) ($_POST['current'] ?? ''), $row['password_hash'])) {
+            if (!Auth::confirmPassword((int) $u['id'], (string) ($_POST['current'] ?? ''))) {
                 throw new \DomainException('Parola hatalı.');
             }
             Db::exec('UPDATE users SET totp_secret = NULL, totp_enabled = 0, totp_last_step = NULL WHERE id = ?', [$u['id']]);
+            Auth::revokeSessions((int) $u['id'], true);
             Audit::log('user.2fa_disable', 'user', (string) $u['id']);
             flash('ok', 'İki aşamalı doğrulama kapatıldı.');
         }, '/me/security');

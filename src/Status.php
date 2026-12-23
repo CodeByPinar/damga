@@ -79,6 +79,15 @@ final class Status
             default               => ['ok', 'Tüm günler zaman damgalı', Tsa::label() . '.', '/seals'],
         };
 
+        $free = Sealer::diskFree();
+        if ($free !== null) {
+            $c['disk'] = match (true) {
+                $free < 5  => ['crit', "Disk dolmak üzere: %$free boş", 'Dolunca yeni kayıt yazılamaz. Diski büyütün; hangi kaynağın büyüdüğüne bakın.', '/sources'],
+                $free < 15 => ['warn', "Diskte %$free boş alan kaldı", 'Kaynaklar sayfasında bugünkü boyutlara bakın.', '/sources'],
+                default    => ['ok', "Diskte %$free boş alan var", 'Kayıtlar ve arşiv için yer yeterli.', '/sources'],
+            };
+        }
+
         $c['tsa'] = self::tsa();
         $c['checkpoint'] = self::checkpoint();
 

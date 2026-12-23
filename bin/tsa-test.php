@@ -20,6 +20,9 @@ if (!Tsa::external()) {
     fwrite(STDERR, "Dış sağlayıcı tanımlı değil (tsa.mode = " . Tsa::mode() . ").\n");
     exit(1);
 }
+if (Tsa::weakPassword()) {
+    fwrite(STDERR, "UYARI: Kamu SM parolası 16 karakterden kısa. İstekler şifresiz (http) gider; ağı dinleyen biri kısa parolayı bulabilir.\n");
+}
 $tok = Store::dir('state') . '/tsa-test-' . bin2hex(random_bytes(4)) . '.tsr';
 try {
     $info = Tsa::stamp(hash('sha256', 'damga-deneme-' . microtime(true)), $tok);

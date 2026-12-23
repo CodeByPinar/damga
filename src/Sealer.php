@@ -36,16 +36,64 @@ final class Sealer
         return $app;
     }
 
+    /** Onay bekleyen (tanımsız) kaynak sınırı: sahte adreslerle liste ve arşiv doldurulamasın. */
+    public const MAX_UNKNOWN = 100;
+
+    /** Son taramada sınır yüzünden kaynak açılmayan adres sayısı. */
+    public static int $waiting = 0;
+
+    /**
+     * Tanımsız adres için kaynak açar. Sınır doluysa null: kayıtlar gelen
+     * dizininde bekler, tanımsız kaynaklar onaylanınca ya da kapatılınca işlenir.
+     */
+    private static function register(string $host): ?int
+    {
+        if ((int) Db::value('SELECT COUNT(*) FROM sources WHERE auto_registered = 1 AND is_active = 1') >= self::MAX_UNKNOWN) {
+            return null;
+        }
+        $id = Db::insert('INSERT INTO sources (host, name, kind, auto_registered) VALUES (?, ?, ?, 1)', [$host, $host, 'other']);
+        Audit::log('source.auto', 'source', $host, ['host' => $host]);
+        return $id;
+    }
+
+    /** Çok müşterili kurulumda reddedilen kayıtların dosyası büyürse son 1 MB'ı saklanır. */
+    public static function trimRejected(int $max = 20_000_000, int $keep = 1_000_000): bool
+    {
+        $f = Store::dir('spool') . '/reddedilen.log';
+        clearstatcache(true, $f);
+        if (!is_file($f) || is_link($f) || filesize($f) <= $max || !is_writable($f)) {
+            return false;
+        }
+        // rsyslog dosyayı açık tutar ve sona ekler; bu yüzden silinmez, boşaltılır.
+        $tail = (string) file_get_contents($f, false, null, filesize($f) - $keep);
+        file_put_contents(Store::dir('state') . '/reddedilen-son.log', $tail);
+        $h = fopen($f, 'r+b');
+        ftruncate($h, 0);
+        fclose($h);
+        return true;
+    }
+
+    /** Diskte kalan boş alan yüzdesi; ölçülemiyorsa null. */
+    public static function diskFree(): ?int
+    {
+        $d = Store::dir('archive');
+        $free = is_dir($d) ? disk_free_space($d) : false;
+        $total = is_dir($d) ? disk_total_space($d) : false;
+        return $free === false || !$total ? null : (int) floor($free * 100 / $total);
+    }
+
     /** Kaynak klasörlerini tarar. Tanımsız IP'den gelen log için kaynak açar. @return int yeni kaynak sayısı */
     public static function scan(?string $today = null): int
     {
         $today ??= self::today();
         $new = 0;
+        self::$waiting = 0;
         foreach (self::spoolHosts() as $host => $dir) {
-            $src = Db::one('SELECT id FROM sources WHERE host = ?', [$host]);
-            if (!$src) {
-                Db::insert('INSERT INTO sources (host, name, kind, auto_registered) VALUES (?, ?, ?, 1)', [$host, $host, 'other']);
-                Audit::log('source.auto', 'source', $host, ['host' => $host]);
+            if (!Db::value('SELECT 1 FROM sources WHERE host = ?', [$host])) {
+                if (self::register($host) === null) {
+                    self::$waiting++;
+                    continue;
+                }
                 $new++;
             }
             $last = 0;
@@ -82,6 +130,9 @@ final class Sealer
         $today ??= self::today();
         $n = 0;
         foreach (self::spoolHosts() as $host => $dir) {
+            if (!Db::value('SELECT 1 FROM sources WHERE host = ?', [$host]) && self::register($host) === null) {
+                continue; // tanımsız kaynak sınırı dolu; run() uyarır
+            }
             $files = glob("$dir/*.log") ?: [];
             sort($files);
             foreach ($files as $f) {
@@ -110,12 +161,8 @@ final class Sealer
     /** Tek bir gün dosyasını mühürler. @return int mühür id */
     public static function sealFile(string $host, string $day, string $file): int
     {
-        $src = Db::one('SELECT id FROM sources WHERE host = ?', [$host]);
-        if (!$src) {
-            Db::insert('INSERT INTO sources (host, name, kind, auto_registered) VALUES (?, ?, ?, 1)', [$host, $host, 'other']);
-            $src = Db::one('SELECT id FROM sources WHERE host = ?', [$host]);
-        }
-        $sid = (int) $src['id'];
+        $sid = (int) (Db::value('SELECT id FROM sources WHERE host = ?', [$host]) ?? self::register($host)
+            ?? throw new \DomainException('kaynak onayı bekliyor'));
         $part = (int) Db::value('SELECT COALESCE(MAX(part), 0) + 1 FROM seals WHERE source_id = ? AND day = ?', [$sid, $day]);
         $rel = sprintf('%s/%s/%s-%d.log.gz', $host, substr($day, 0, 4), $day, $part);
         $dest = Store::archivePath($rel);
@@ -275,6 +322,14 @@ final class Sealer
             }
         };
         $r['new_sources'] = $step('tarama', static fn () => self::scan());
+        if (self::$waiting > 0) {
+            $errors[] = self::$waiting . ' yeni adresin kayıtları bekletiliyor: onay bekleyen ' . self::MAX_UNKNOWN . ' tanımsız kaynak var. Kaynaklar sayfasında tanımlayın ya da kapatın.';
+        }
+        $free = $step('disk', static fn () => self::diskFree() ?? 100);
+        if ($free < 5) {
+            $errors[] = "Diskte yalnızca %$free boş alan kaldı; dolunca yeni kayıt yazılamaz.";
+        }
+        $step('reddedilen kayıtlar', static fn () => (int) self::trimRejected());
         $r['sealed'] = $step('mühür', static function () use (&$errors) { return self::seal(null, self::SETTLE_SECONDS, $errors); });
         $r['checkpoint'] = $step('ara mühür', static function () use (&$errors) { return Checkpoint::take(false, $errors) ? 1 : 0; });
         $r['stamped'] = $step('damga', static function () use (&$errors) { return self::stamp(500, $errors); });

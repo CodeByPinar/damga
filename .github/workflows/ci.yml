@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Lint + entegrasyon testleri (${{ matrix.os }}, MariaDB ${{ matrix.mariadb }})
@@ -25,13 +28,13 @@ jobs:
           --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval=5s --health-timeout=5s --health-retries=20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: PHP eklentileri
         run: |
           php -v | head -1 | grep -q "PHP ${{ matrix.php }}"
           php -m | grep -qi zip || sudo apt-get install -y -qq php${{ matrix.php }}-zip
       - name: PHP sözdizimi
-        run: find src bin public templates tests -name '*.php' -print0 | xargs -0 -n1 php -l > /dev/null
+        run: find src bin public templates tests merkez deploy config -name '*.php' -print0 | xargs -0 -n1 php -l > /dev/null
       - name: Test hesapları (uygulama hesabı TRIGGER/DROP yetkisiz)
         run: |
           mysql -h127.0.0.1 -uroot -proot <<'SQL'
@@ -51,7 +54,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-22.04]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Önceden kurulu MySQL'i kaldır (runner imajında var)
         run: |
           sudo systemctl stop mysql || true
@@ -94,6 +97,12 @@ jobs:
           sudo -u damga test -r "$c"
           sudo systemctl start damga-backup.service
           sudo sh -c 'ls /var/backups/damga/*/SHA256SUMS'
+          # Şifreli yedek: açılıp ayrı bir veritabanına yüklenebiliyor.
+          sudo /opt/damga/deploy/backup.sh --sifrele
+          sleep 1; sudo systemctl start damga-backup.service
+          sudo ./tests/yedek-ac.sh
+      - name: Güvenlik denetimi
+        run: sudo ./tests/guvenlik.sh
 
   cok-musteri:
     name: Çok müşterili kurulum — iki müşteri, toplayıcı, ayrım (${{ matrix.os }})
@@ -103,7 +112,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-22.04]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Önceden kurulu MySQL'i kaldır (runner imajında var)
         run: |
           sudo systemctl stop mysql || true

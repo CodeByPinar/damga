@@ -6,7 +6,7 @@
 
 Syslog ile toplama · Günlük SHA-256 mühür ve zincir · Saatlik ara mühür · RFC 3161 / Kamu SM zaman damgası · Düzenli doğrulama · Talep üzerine paket
 
-[![CI](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml) ![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.4.1-4338ca) ![PHP](https://img.shields.io/badge/PHP-8.1%20%7C%208.3-777bb4?logo=php&logoColor=white) ![MariaDB](https://img.shields.io/badge/MariaDB-10.6%20%7C%2010.11-003545?logo=mariadb&logoColor=white) ![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04_LTS-e95420?logo=ubuntu&logoColor=white) [![Lisans](https://img.shields.io/badge/lisans-MIT-4338ca)](LICENSE)
+[![CI](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeByPinar/damga/actions/workflows/ci.yml) ![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.4.2-4338ca) ![PHP](https://img.shields.io/badge/PHP-8.1%20%7C%208.3-777bb4?logo=php&logoColor=white) ![MariaDB](https://img.shields.io/badge/MariaDB-10.6%20%7C%2010.11-003545?logo=mariadb&logoColor=white) ![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04_LTS-e95420?logo=ubuntu&logoColor=white) [![Lisans](https://img.shields.io/badge/lisans-MIT-4338ca)](LICENSE)
 
 <br>
 
@@ -275,7 +275,8 @@ Zaman damgası sağlayıcısı olmadan da kurulur, ama panelde **"Kurulum tamaml
 | `--admin-name "AD"` | İlk yöneticinin adı. Varsayılan: `Yönetici` |
 | `--org "KURUM"` | Yerel (deneme) zaman damgası sertifikasındaki kurum adı |
 | `--syslog-port N` | Syslog portu, UDP ve TCP. Varsayılan: 514 |
-| `--syslog-from CIDR` | UFW'de syslog portunu yalnızca bu ağa açar. Verilmezse herkese açılır ve betik uyarır |
+| `--syslog-from CIDR` | Syslog'u yalnızca bu ağlardan kabul eder (UFW ve rsyslog; virgülle birden çok). Verilmezse yeni kurulumda yalnızca özel ağlar (10/8, 172.16/12, 192.168/16) kabul edilir |
+| `--syslog-herkese-acik` | Syslog'u her adresten kabul eder (önerilmez) |
 | `--demo` | Yönetici yerine hayali "Örnek Otelcilik A.Ş." verisini yükler |
 | `--no-tls` | Sertifika üretmez, yalnızca HTTP |
 | `--no-firewall` | UFW'ye dokunmaz |
@@ -293,7 +294,7 @@ Zaman damgası sağlayıcısı olmadan da kurulur, ama panelde **"Kurulum tamaml
    - `damga-seal`: zamanlayıcı. Arşive yazar ve zaman damgası anahtarını okur.
 3. Kodu `root` sahipliğinde `/opt/damga`'ya kopyalar.
 4. Kurum içi zaman damgası sertifikasını üretir (`/etc/damga/tsa`, yalnızca `damga-seal` okuyabilir). Kök sertifikanın açık kopyası `/etc/damga/tsa-ca.crt`.
-5. Biri migration, biri uygulama için iki veritabanı hesabı açar; parolaları `/etc/damga/config.php` dosyasına yazar. Uygulama hesabının `TRIGGER`, `DROP`, `ALTER` yetkisi yoktur.
+5. Biri migration, biri uygulama için iki veritabanı hesabı açar; uygulama hesabını `/etc/damga/config.php`, migration hesabını yalnızca root'un okuduğu `/etc/damga/migrate.php` dosyasına yazar. Uygulama hesabının `TRIGGER`, `DROP`, `ALTER` yetkisi yoktur.
 6. rsyslog'a `/etc/rsyslog.d/30-damga.conf` ekler: UDP ve TCP 514'ü dinler, gelen kaydı `/var/lib/damga/spool/<ip>/<gün>.log` dosyasına yazar. Ubuntu'nun rsyslog AppArmor profiline bu dizin için izin ekler.
 7. `damga` kullanıcısıyla çalışan PHP-FPM havuzunu ve Nginx sitesini kurar; kendinden imzalı TLS sertifikası üretir.
 8. `damga-run.timer` (10 dakikada bir: mühür, damga, saklama, doğrulama, uyarılar) ve `damga-backup.timer` (gece veritabanı yedeği) zamanlayıcılarını açar.
@@ -331,7 +332,9 @@ cd damga && git pull
 sudo ./deploy/install.sh --domain damga.kurum.local
 ```
 
-Betik kodu günceller ve bekleyen migration'ları uygular. Arşive, veritabanındaki kayıtlara ve `config.php`'ye dokunmaz.
+Betik kodu günceller ve bekleyen migration'ları uygular. Arşive ve veritabanındaki kayıtlara dokunmaz.
+
+**0.4.1 ve öncesinden geçiş:** Betik migration hesabını `config.php`'den `migrate.php`'ye taşır ve parolasını yeniler, 2FA anahtarlarını şifreler. Açık oturumlar kapanır, herkes yeniden giriş yapar. Syslog portu her adrese açıksa öyle kalır ve betik uyarır; kapatmak için bir kez `--syslog-from` ile çalıştırın.
 
 Çok müşterili sunucuda bunun yerine `sudo ./deploy/damga-musteri guncelle` çalıştırın: her müşteride önce veritabanı yedeği alır, sonra migration uygular.
 
@@ -340,12 +343,15 @@ Betik kodu günceller ve bekleyen migration'ları uygular. Arşive, veritabanın
 | Yol | Sahip | İçerik |
 |---|---|---|
 | `/opt/damga` | root | Kod (salt okunur) |
-| `/etc/damga/config.php` | root:damga 640 | Veritabanı parolaları, zaman damgası, e-posta |
+| `/etc/damga/config.php` | root:damga 640 | Uygulamanın veritabanı hesabı, zaman damgası, e-posta |
+| `/etc/damga/migrate.php` | root 600 | Migration hesabı (web uygulaması okuyamaz) |
+| `/etc/damga/app-key.php` | root:damga 640 | Veritabanındaki 2FA anahtarlarını şifreleyen anahtar |
+| `/etc/damga/syslog-izin` | root 644 | Syslog'un kabul edildiği ağlar |
 | `/etc/damga/tsa/` | root:damga-seal 750 | Yerel zaman damgası anahtarı ve sertifikaları |
 | `/etc/damga/tsa-provider.php` | root:damga 640 | Zaman damgası sağlayıcısı: kip, müşteri numarası ya da adres |
 | `/etc/damga/tsa-secret.php` | root:damga-seal 640 | Sağlayıcı parolası (web uygulaması okuyamaz) |
 | `/etc/damga/tsa-provider-ca.crt` | root 644 | Sağlayıcının kök sertifikaları; yenisi eklenince eskisi silinmez |
-| `/var/lib/damga/spool/` | syslog:damga-seal 2770 | Bugünün (henüz mühürlenmemiş) kayıtları |
+| `/var/lib/damga/spool/` | syslog:damga-spool 2770 | Bugünün (henüz mühürlenmemiş) kayıtları |
 | `/var/lib/damga/archive/` | damga-seal:damga 2750 | Mühürlü günler (`.log.gz`, 0440) ve damgalar (`.tsr`) |
 | `/var/lib/damga/exports/` | damga 2770 | Dışa aktarım paketleri |
 | `/var/backups/damga/` | root 700 | Gece veritabanı yedekleri (14 gün) |
@@ -455,7 +461,7 @@ Hayali "Örnek Otelcilik A.Ş." için 45 günlük güvenlik duvarı, DHCP ve mis
 | `bt@ornek-otel.test` | Operatör |
 | `denetci@ornek-otel.test` | İzleyici |
 
-Parola kurulum çıktısında yazar. Demo parolası herkesçe bilinir; demo kurulumunu ağa açmayın.
+Parola kurulum çıktısında yazar. Her kurulumda rastgele üretilir ve bir daha gösterilmez.
 
 ## Çok müşterili hizmet
 
@@ -492,6 +498,25 @@ sudo rsync -a yedek-sunucu:/yedek/damga-archive/ /var/lib/damga/archive/
 sudo chown -R damga-seal:damga /var/lib/damga/archive
 ```
 
+**Yedekleri şifrelemek:** Yedek varsayılan olarak yalnızca root'un okuduğu, şifresiz bir dosyadır. Yedekleri başka bir yere kopyalıyorsanız şifrelemeyi açın:
+
+```bash
+sudo /opt/damga/deploy/backup.sh --sifrele          # çok müşterili: --sifrele MUSTERI
+```
+
+Komut `/etc/damga/backup.key` anahtarını üretir. Anahtarı sunucunun dışında saklayın; kaybolursa yedekler açılamaz. Şifreli yedeği açmak için:
+
+```bash
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass file:/etc/damga/backup.key \
+  -in /var/backups/damga/<tarih>/damga.sql.gz.enc | gunzip | sudo mariadb damga
+```
+
+`/etc/damga/app-key.php` dosyasını da veritabanı yedeğinden ayrı bir yere kopyalayın. Kaybolursa 2FA kullananlar giremez; 2FA'yı sıfırlayıp yeniden kurmak gerekir:
+
+```bash
+sudo mariadb damga -e "UPDATE users SET totp_secret = NULL, totp_enabled = 0, session_version = session_version + 1"
+```
+
 Ardından **Doğrulama → Şimdi doğrula**. Bulgu çıkmazsa arşiv ve kayıtlar tutarlıdır.
 
 ## Sorun giderme
@@ -520,15 +545,19 @@ SQL
 DAMGA_TEST_DB_HOST=localhost DAMGA_CONFIG=tests/config.test.php php tests/run.php
 ```
 
-93 entegrasyon testi gerçek bir MariaDB'ye ve `openssl` komutuna karşı çalışır: mühür ve zincir, tetikleyiciler, yerel zaman damgası, ara mühür (açık dosyada ve mühürlü günde değişikliğin bulunması, paketteki ara mühürün bağımsız doğrulanması), Kamu SM kimlik başlığının `openssl` ile çapraz doğrulanması ve sahte bir Kamu SM sunucusuyla uçtan uca damga, değiştirilen / silinen dosyanın doğrulamada bulunması, saklama, dışa aktarım paketinin bağımsız doğrulanması, IP ve MAC süzgeçleri, uyarılar, sayfalar ve yetkiler. CI ayrıca temiz bir Ubuntu 24.04 üzerinde `install.sh`'yi demo verisiyle çalıştırır, syslog ile kayıt gönderip spool'a düştüğünü ve arşiv izinlerini denetler.
+118 entegrasyon testi gerçek bir MariaDB'ye ve `openssl` komutuna karşı çalışır: mühür ve zincir, tetikleyiciler, yerel zaman damgası, ara mühür (açık dosyada ve mühürlü günde değişikliğin bulunması, paketteki ara mühürün bağımsız doğrulanması), Kamu SM kimlik başlığının `openssl` ile çapraz doğrulanması ve sahte bir Kamu SM sunucusuyla uçtan uca damga, değiştirilen / silinen dosyanın doğrulamada bulunması, saklama, dışa aktarım paketinin bağımsız doğrulanması, IP ve MAC süzgeçleri, uyarılar, sayfalar ve yetkiler. CI ayrıca temiz bir Ubuntu 24.04 üzerinde `install.sh`'yi demo verisiyle çalıştırır, syslog ile kayıt gönderip spool'a düştüğünü ve arşiv izinlerini denetler.
 
 ## Güvenlik
 
 - Web uygulaması arşivi okur ama yazamaz; zaman damgası anahtarını okuyamaz. Mühürleme ayrı bir kullanıcıyla (`damga-seal`) ve systemd sınırlamalarıyla (`ProtectSystem=strict`) çalışır.
 - Mühür, damga, doğrulama, silme, dışa aktarım ve denetim izi kayıtları yalnızca eklenebilir; uygulama hesabı tetikleyicileri kaldıramaz.
 - Dışa aktarım ve kayıt dosyası indirme yalnızca yönetici ve operatöre açıktır; her indirme denetim izine yazılır.
-- Sıkı CSP, CSRF koruması, oturum çerezi `HttpOnly` + `SameSite`, giriş denemesi sınırı, TOTP.
-- Syslog şifresiz ve kimlik doğrulamasızdır: aynı ağdaki biri kendi adresinden sahte kayıt gönderebilir (gönderen adres yine de kaydedilir). Portu yalnızca cihazlarınıza açın.
+- Sıkı CSP, CSRF koruması, oturum çerezi `HttpOnly` + `SameSite`, TOTP (anahtarı veritabanında şifreli).
+- Giriş denemesi hesap ve adres çiftine göre sınırlanır; başkasının hatalı denemeleri sizi kilitlemez. Parola ya da 2FA değişince diğer oturumlar kapanır. Hatalı girişler ve yetkisiz sayfa istekleri denetim izine yazılır.
+- Tetikleyicileri kaldırabilen veritabanı hesabını web uygulaması okuyamaz.
+- Syslog şifresiz ve kimlik doğrulamasızdır: izinli ağdaki biri kayıt gönderebilir ve UDP'de gönderen adresini taklit edebilir. Portu yalnızca cihazlarınıza açın (`--syslog-from`). Tanımlanmamış kaynak sayısı 100 ile sınırlıdır; fazlası siz tanımlayana kadar bekler. Disk azalınca panel ve e-posta uyarır.
+- Kamu SM istekleri sağlayıcının kuralı gereği şifresiz `http` ile gider; parolanız en az 16 karakter ve rastgele olsun. Diğer sağlayıcılarda parola yalnızca `https` ile gönderilir.
+- Güvenlik açığı bulursanız ayrıntı yazmadan bir issue açın; size özelden ulaşılır.
 - Çok müşterili kipte toplayıcı ile merkez arası TLS ile şifreli ve sertifikayla doğrulanır; her müşterinin portu yalnızca o müşterinin toplayıcı sertifikalarını kabul eder. Müşterilerin web ve mühürleme kullanıcıları, veritabanı hesapları ve dizinleri ayrıdır.
 
 ## Sınırlar

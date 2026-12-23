@@ -12,12 +12,12 @@ return [
         'pass' => 'DEGISTIR',
     ],
 
-    // Yalnızca bin/migrate.php kullanır: tablo ve tetikleyici oluşturabilir.
-    'db_migrate' => [
-        'dsn'  => 'mysql:host=localhost;dbname=damga;charset=utf8mb4',
-        'user' => 'damga_migrate',
-        'pass' => 'DEGISTIR',
-    ],
+    // Bu dosyanın yanında iki dosya daha durur (install.sh üretir):
+    //   migrate.php  Tablo ve tetikleyici oluşturabilen hesap. Yalnızca root okur (600);
+    //                buraya yazmayın, bu dosyayı web uygulaması okuyabilir.
+    //                <?php return ['dsn' => '...', 'user' => 'damga_migrate', 'pass' => '...'];
+    //   app-key.php  2FA anahtarlarını şifreleyen anahtar (root:damga 640).
+    //                <?php return '64 onaltılık karakter';   (openssl rand -hex 32)
 
     // HTTPS arkasında true olmalı (oturum çerezi yalnızca HTTPS ile gider).
     'secure_cookies' => true,

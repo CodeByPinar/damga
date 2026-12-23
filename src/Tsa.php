@@ -157,7 +157,8 @@ final class Tsa
                 default:
                     throw new \RuntimeException('Zaman damgası kapalı (tsa.mode = off).');
             }
-            self::verify($sha256, "$tmp/r.tsr");
+            // Yanıt bu isteğe mi ait: özet ve tek kullanımlık sayı (nonce) istekle karşılaştırılır.
+            self::run(['openssl', 'ts', '-verify', '-queryfile', "$tmp/q.tsq", '-in', "$tmp/r.tsr", '-CAfile', self::requireCa()]);
             $info = self::info("$tmp/r.tsr");
             if (!@rename("$tmp/r.tsr", $tokenFile) && !copy("$tmp/r.tsr", $tokenFile)) {
                 throw new \RuntimeException("Damga dosyası yazılamadı: $tokenFile");
@@ -180,11 +181,16 @@ final class Tsa
     /** Damganın bu özete ait olduğunu ve güvenilen köke zincirlendiğini doğrular. */
     public static function verify(string $sha256, string $tokenFile, ?string $mode = null): void
     {
+        self::run(['openssl', 'ts', '-verify', '-digest', $sha256, '-in', $tokenFile, '-CAfile', self::requireCa($mode)]);
+    }
+
+    private static function requireCa(?string $mode = null): string
+    {
         $ca = self::caFile($mode);
         if ($ca === '' || !is_file($ca)) {
             throw new \RuntimeException('Doğrulama için kök sertifika yok (tsa.ca_file).');
         }
-        self::run(['openssl', 'ts', '-verify', '-digest', $sha256, '-in', $tokenFile, '-CAfile', $ca]);
+        return $ca;
     }
 
     /** @return array{gen_time:string, serial:string} */
@@ -209,6 +215,9 @@ final class Tsa
      * encryptedMessageImprint OCTET STRING } yapısının DER kodlamasının hex hali.
      * Anahtar PBKDF2-HMAC-SHA256(parola, salt, 100) ile türetilir, özet
      * AES-256-CBC ile şifrelenir; salt ve IV aynı 16 rastgele bayttır.
+     * Yineleme sayısı (100) ve http:// adresi Kamu SM'nin protokolüdür, buradan
+     * değiştirilemez. Ağı dinleyen biri parolayı çevrimdışı deneyebilir; uzun ve
+     * rastgele bir parola kullanın (tsa-test.php kısa parolada uyarır).
      */
     public static function kamusmIdentity(int $customerId, string $password, string $imprint, ?string $iv = null): string
     {
@@ -248,7 +257,23 @@ final class Tsa
     private static function basicAuth(): array
     {
         $user = (string) Config::get('tsa.username', self::secret('username'));
+        if ($user !== '' && !self::confidential(self::url())) {
+            throw new \RuntimeException('Kullanıcı adı ve parola şifresiz bağlantıyla (http://) gönderilmez; tsa.url https:// ile başlamalı.');
+        }
         return $user === '' ? [] : ['Authorization: Basic ' . base64_encode($user . ':' . self::secret('password'))];
+    }
+
+    /** Parola bu adrese açık metin olarak ağa çıkmadan gönderilebilir mi (HTTPS ya da aynı makine)? */
+    public static function confidential(string $url): bool
+    {
+        return strtolower((string) parse_url($url, PHP_URL_SCHEME)) === 'https'
+            || in_array(parse_url($url, PHP_URL_HOST), ['127.0.0.1', '[::1]', 'localhost'], true);
+    }
+
+    /** Kamu SM parolası kısa mı? İstek dinlenirse kısa parola çevrimdışı denenerek bulunabilir. */
+    public static function weakPassword(): bool
+    {
+        return self::mode() === 'kamusm' && !self::confidential(self::url()) && strlen(self::secret('password')) < 16;
     }
 
     /** @param list<string> $extra */

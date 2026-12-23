@@ -75,6 +75,12 @@ chkn "$B web kullanıcısı $A kayıtlarını okuyamaz" "sudo -u damga-$B cat $F
 chkn "$B web kullanıcısı $A arşivini listeleyemez" "sudo -u damga-$B ls /var/lib/damga-musteri/$A/archive"
 chkn "$B mühür kullanıcısı $A ayarlarını okuyamaz" "sudo -u damga-$B-s cat /etc/damga-musteri/$A/config.php"
 chkn "$B mühür kullanıcısı $A zaman damgası anahtarını okuyamaz" "sudo -u damga-$B-s cat /etc/damga-musteri/$A/tsa/tsa.key"
+for m in $A $B; do
+  chkn "$m: rsyslog mühürleme grubunda değil" "id -nG syslog | tr ' ' '\n' | grep -qx damga-$m-s"
+  chkn "$m: rsyslog kullanıcısı zaman damgası anahtarını okuyamaz" "runuser -u syslog -- cat /etc/damga-musteri/$m/tsa/tsa.key"
+  chkn "$m: web kullanıcısı şema hesabını okuyamaz" "sudo -u damga-$m cat /etc/damga-musteri/$m/migrate.php"
+  chkn "$m: config.php'de şema hesabı yok" "grep -q db_migrate /etc/damga-musteri/$m/config.php"
+done
 chk  "merkez kullanıcısı durum özetini okur" "sudo -u damga-merkez cat /var/lib/damga-musteri/$A/durum/durum.json"
 chkn "merkez kullanıcısı kayıtları okuyamaz" "sudo -u damga-merkez cat $FA"
 pw() { php -r '$c = require $argv[1]; echo $c["db"]["pass"];' /etc/damga-musteri/$1/config.php; }
@@ -94,6 +100,9 @@ printf 'ci-deneme-parolasi-123\n' | damga-musteri merkez-parola yonetici >/dev/n
 M="--resolve merkez.damga.test:443:127.0.0.1"
 chk "parolasız 401" "[ \$(curl -sk $M -o /dev/null -w '%{http_code}' https://merkez.damga.test/) = 401 ]"
 chk "panel iki müşteriyi gösteriyor" "curl -sk $M -u yonetici:ci-deneme-parolasi-123 https://merkez.damga.test/ | grep -q $A && curl -sk $M -u yonetici:ci-deneme-parolasi-123 https://merkez.damga.test/ | grep -q $B"
+echo '{"kontroller":[1],"kurum":[1],"disk":"x"}' > /var/lib/damga-musteri/$B/durum/durum.json
+chk "bir müşterinin bozuk dosyası paneli düşürmüyor" "curl -sk $M -u yonetici:ci-deneme-parolasi-123 https://merkez.damga.test/ | grep -q 'Durum dosyası bozuk' && curl -sk $M -u yonetici:ci-deneme-parolasi-123 https://merkez.damga.test/ | grep -q $A"
+systemctl start damga-run@$B.service
 chk "damga-musteri durum çalışıyor" "damga-musteri durum | grep -q $A"
 
 echo "Durdur, başlat, toplayıcı sil"
@@ -106,6 +115,16 @@ damga-musteri toplayici-sil $A ofis >/dev/null; sleep 20
 logger -n 127.0.0.1 -P 5514 -d -t fw "silinen toplayicidan"; sleep 5
 chkn "silinen toplayıcının kaydı kabul edilmedi" "grep -q 'silinen toplayicidan' $FA"
 
-for n in a b x; do kill "$(cat /var/spool/rsyslog/test-$n/pid 2>/dev/null)" 2>/dev/null; rm -rf /etc/rsyslog.d/test-$n /var/spool/rsyslog/test-$n; done
+damga-musteri toplayici-ekle $A ofis >/dev/null; sleep 20
+logger -n 127.0.0.1 -P 5514 -d -t fw "eski sertifikayla"; sleep 5
+chkn "aynı adla yeni toplayıcı açılınca eski sertifika kabul edilmiyor" "grep -qE 'eski sertifikayla|silinen toplayicidan' $FA"
+start_col y /root/damga-toplayici-$A-ofis.tar.gz 5517; sleep 3
+logger -n 127.0.0.1 -P 5517 -d -t fw "yeni sertifikayla"
+for i in $(seq 1 20); do grep -q 'yeni sertifikayla' $FA && break; sleep 1; done
+chk "yeni toplayıcının kaydı ulaştı" "grep -q 'yeni sertifikayla' $FA"
+K=0; for i in $(seq 1 40); do [ "$(curl -sk $M -o /dev/null -w '%{http_code}' -u yonetici:yanlis https://merkez.damga.test/)" = 429 ] && K=1; done
+chk "merkez panelinde parola denemesi yavaşlatılıyor" "[ $K = 1 ]"
+
+for n in a b x y; do kill "$(cat /var/spool/rsyslog/test-$n/pid 2>/dev/null)" 2>/dev/null; rm -rf /etc/rsyslog.d/test-$n /var/spool/rsyslog/test-$n; done
 echo; [ $FAIL -eq 0 ] && echo "Tümü başarılı." || echo "$FAIL başarısız."
 exit $FAIL

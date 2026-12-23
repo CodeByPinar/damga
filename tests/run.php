@@ -14,13 +14,17 @@ require __DIR__ . '/../src/bootstrap.php';
 use Damga\Auth;
 use Damga\Checkpoint;
 use Damga\Config;
+use Damga\Crypt;
 use Damga\Db;
 use Damga\Exporter;
+use Damga\HttpError;
+use Damga\Merkez;
 use Damga\Notify;
 use Damga\Sealer;
 use Damga\Sources;
 use Damga\Status;
 use Damga\Store;
+use Damga\Totp;
 use Damga\Tsa;
 use Damga\Verifier;
 
@@ -67,6 +71,10 @@ function rrmdir(string $d): void
         return;
     }
     foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($d, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST) as $f) {
+        if ($f->isLink()) {
+            unlink($f->getPathname());
+            continue;
+        }
         @chmod($f->getPathname(), 0700);
         $f->isDir() ? rmdir($f->getPathname()) : unlink($f->getPathname());
     }
@@ -91,6 +99,7 @@ foreach (['spool', 'archive', 'exports', 'state'] as $k) {
 }
 passthru('bash ' . escapeshellarg(__DIR__ . '/../deploy/tsa-local.sh') . ' ' . escapeshellarg("$root/tsa") . ' "Test Kurumu" > /dev/null', $code);
 ok($code === 0, 'yerel TSA sertifikası üretilemedi');
+Config::set('app_key', str_repeat('ab', 32));
 Config::set('tsa', ['mode' => 'local', 'dir' => "$root/tsa", 'ca_public' => "$root/tsa/ca.crt"]);
 register_shutdown_function(static fn () => rrmdir($root));
 
@@ -669,6 +678,241 @@ test('uyarı parmak izi sayılar değişince aynı, sorun değişince farklı', 
     ok(Damga\Merkez::fingerprint([['ad' => 'aaa', 'degerlendirme' => ['durum' => 'ok', 'sorunlar' => []]]]) === '');
 });
 exec('rm -rf ' . escapeshellarg($mroot));
+
+// ------------------------------------------------------------------ Güvenlik (0.4.2)
+echo "\nGüvenlik\n";
+
+$PW = 'dogru-parola-123456';
+$ip = static function (string $a): void { $_SERVER['REMOTE_ADDR'] = $a; };
+$mkUser = static function (string $email) use ($PW): int {
+    return Db::insert('INSERT INTO users (email, name, role, password_hash) VALUES (?, ?, ?, ?)', [$email, 'G', 'viewer', password_hash($PW, PASSWORD_DEFAULT)]);
+};
+$clean = static function (): void { Db::exec('DELETE FROM login_attempts'); $_SESSION = []; Auth::actAs(null); };
+$blocked = static function (callable $f): bool {
+    try { $f(); } catch (HttpError $e) { return $e->status === 429; }
+    return false;
+};
+$g1 = $mkUser('g1@test.local');
+$g2 = $mkUser('g2@test.local');
+
+test('DMG-07: başka adresten hatalı denemeler kullanıcıyı kilitlemez', function () use ($clean, $ip, $blocked, $PW) {
+    $clean();
+    $ip('198.51.100.1');
+    for ($i = 0; $i < 5; $i++) { ok(Auth::attempt('g1@test.local', 'yanlis') === 'fail'); }
+    ok($blocked(fn () => Auth::attempt('g1@test.local', $PW)), 'saldıran adres kilitlenmedi');
+    $n = (int) Db::value('SELECT COUNT(*) FROM login_attempts');
+    ok($blocked(fn () => Auth::attempt('g1@test.local', $PW)));
+    ok($n === (int) Db::value('SELECT COUNT(*) FROM login_attempts'), 'kilitliyken deneme kilidi uzatıyor');
+    $ip('198.51.100.2');
+    ok(Auth::attempt('g1@test.local', $PW) === 'ok', 'gerçek kullanıcı giremedi');
+});
+test('DMG-07: çok adresten tek hesaba deneme sınırlanır, bilinen adres etkilenmez', function () use ($clean, $ip, $blocked, $PW) {
+    $clean();
+    $ip('198.51.100.200');
+    ok(Auth::attempt('g2@test.local', $PW) === 'ok');
+    for ($a = 1; $a <= 10; $a++) {
+        $ip("198.51.100.$a");
+        for ($i = 0; $i < 5; $i++) { Auth::attempt('g2@test.local', 'yanlis'); }
+    }
+    $ip('198.51.100.99');
+    ok($blocked(fn () => Auth::attempt('g2@test.local', $PW)), 'hesap sınırı yok');
+    $ip('198.51.100.200');
+    ok(Auth::attempt('g2@test.local', $PW) === 'ok', 'bilinen adres kilitlendi');
+});
+test('aynı adresten çok hesaba deneme sınırlanır; IPv6 /64 tek adres sayılır', function () use ($clean, $ip, $blocked) {
+    $clean();
+    for ($i = 0; $i < 20; $i++) { $ip("2001:db8:1:2::$i"); Auth::attempt("yok$i@test.local", 'x'); }
+    ok($blocked(fn () => Auth::attempt('yok99@test.local', 'x')));
+    ok(Auth::ipKey('2001:db8:1:2:ffff::1') === '2001:db8:1:2::/64' && Auth::ipKey('::ffff:10.0.0.1') === '10.0.0.1' && Auth::ipKey('10.0.0.1') === '10.0.0.1');
+});
+test('DMG-08: kayıtlı olmayan e-postada da aynı maliyetli doğrulama yapılır', function () use ($clean, $ip) {
+    $clean();
+    $m = static function (string $email) use ($ip): float {
+        $t = [];
+        for ($i = 0; $i < 5; $i++) { $ip('203.0.113.' . random_int(1, 254)); $s = hrtime(true); Auth::attempt($email, 'yanlis'); $t[] = (hrtime(true) - $s) / 1e6; }
+        sort($t);
+        return $t[2];
+    };
+    $a = $m('g1@test.local'); $b = $m('olmayan@test.local');
+    ok(abs($a - $b) < 0.35 * max($a, $b), sprintf('süreler farklı: %.0f / %.0f ms', $a, $b));
+});
+test('DMG-09: her türlü e-posta ve parola girdisi sayılır, hata vermez', function () use ($clean, $ip) {
+    $clean();
+    foreach ([["olmayan@test.local", "a\0b"], ["g1@test.local", "\0"], ["\xff\xfe@x", 'x'], [str_repeat('a', 500) . '@test.local', 'x'], ['totp:1', 'x'], ['', '']] as $i => [$e, $p]) {
+        $ip("203.0.113.$i");
+        ok(Auth::attempt($e, $p) === 'fail');
+    }
+    ok((int) Db::value('SELECT COUNT(*) FROM login_attempts WHERE success = 0') === 6);
+    ok((int) Db::value("SELECT COUNT(*) FROM login_attempts WHERE email LIKE 'totp:%'") === 0, 'iç sayaç dışarıdan doldurulabiliyor');
+    throws(fn () => Auth::checkNewPassword("uzun-parola\0-123"), 'geçersiz karakter');
+});
+test('DMG-18: aynı anda gelen denemeler sınırı aşamaz', function () use ($clean) {
+    $clean();
+    $code = 'require $argv[1] . "/../src/bootstrap.php"; $_SERVER["REMOTE_ADDR"] = "192.0.2.7"; $_SESSION = [];
+        try { echo Damga\Auth::attempt("g1@test.local", "yanlis"); } catch (Damga\HttpError $e) { echo $e->status; }';
+    $ps = [];
+    for ($i = 0; $i < 16; $i++) {
+        $ps[$i] = proc_open([PHP_BINARY, '-r', $code, __DIR__], [1 => ['pipe', 'w']], $pp);
+        $out[$i] = $pp[1];
+    }
+    $r = array_map('stream_get_contents', $out);
+    array_map('proc_close', $ps);
+    $fail = count(array_keys($r, 'fail', true));
+    ok($fail <= 5 && $fail + count(array_keys($r, '429', true)) === 16, 'sonuç: ' . implode(',', $r));
+});
+test('DMG-03: parola değişince diğer oturumlar düşer, işlemi yapan kalır', function () use ($clean, $ip, $PW, $g1) {
+    $clean();
+    $ip('192.0.2.10');
+    ok(Auth::attempt('g1@test.local', $PW) === 'ok');
+    $other = $_SESSION;
+    Auth::actAs(null); $_SESSION = [];
+    ok(Auth::attempt('g1@test.local', $PW) === 'ok' && Auth::id() === $g1);
+    Auth::revokeSessions($g1, true);
+    ok(Auth::id() === $g1, 'kendi oturumu düştü');
+    $_SESSION = $other; Auth::actAs(null);
+    ok(Auth::user() === null, 'eski oturum açık kaldı');
+    $_SESSION = ['uid' => $g1]; Auth::actAs(null);
+    ok(Auth::user() === null, 'sürümsüz oturum kabul edildi');
+});
+test('DMG-14: 2FA anahtarı şifreli durur, giriş çalışır, kod ikinci kez geçmez', function () use ($clean, $ip, $PW, $g1, $mig) {
+    $clean();
+    $ip('192.0.2.11');
+    $secret = Totp::newSecret();
+    Db::exec('UPDATE users SET totp_secret = ?, totp_enabled = 1 WHERE id = ?', [$secret, $g1]); // 0.4.1'den kalan düz değer
+    ok(Crypt::encryptExisting($mig) === 1 && Crypt::encryptExisting($mig) === 0);
+    $enc = (string) Db::value('SELECT totp_secret FROM users WHERE id = ?', [$g1]);
+    ok(!str_contains($enc, $secret) && Crypt::decrypt($enc, "totp:$g1") === $secret);
+    throws(fn () => Crypt::decrypt($enc, 'totp:999'), 'çözülemedi');
+    ok(Auth::attempt('g1@test.local', $PW) === 'totp' && Auth::user() === null);
+    $code = Totp::code($secret, intdiv(time(), 30));
+    ok(!Auth::attemptTotp('000000') || $code === '000000');
+    ok(Auth::attemptTotp($code) && Auth::id() === $g1);
+    Auth::actAs(null); $_SESSION = [];
+    ok(Auth::attempt('g1@test.local', $PW) === 'totp' && !Auth::attemptTotp($code), 'kod yeniden kullanıldı');
+    Auth::revokeSessions($g1);
+    ok(!Auth::attemptTotp(Totp::code($secret, intdiv(time(), 30) + 1)), 'parola değişince bekleyen giriş açık kaldı');
+});
+test('DMG-16: oturum içindeki parola onayı da sınırlı', function () use ($clean, $blocked, $PW, $g2) {
+    $clean();
+    ok(Auth::confirmPassword($g2, $PW));
+    for ($i = 0; $i < 5; $i++) { ok(!Auth::confirmPassword($g2, 'yanlis')); }
+    ok($blocked(fn () => Auth::confirmPassword($g2, $PW)));
+});
+test('DMG-25: hatalı giriş ve yetkisiz sayfa denetim izinde', function () use ($viewer) {
+    ok((int) Db::value("SELECT COUNT(*) FROM audit_log WHERE action = 'login.fail' AND detail LIKE '%g1@test.local%'") > 0);
+    Auth::actAs($viewer);
+    for ($i = 0; $i < 25; $i++) { throws(fn () => Auth::require('admin')); }
+    ok((int) Db::value("SELECT COUNT(*) FROM audit_log WHERE action = 'access.denied' AND user_id = ? AND created_at > NOW() - INTERVAL 10 MINUTE", [$viewer['id']]) === 20, 'kayıt sayısı sınırsız ya da eksik');
+    Auth::actAs(null);
+});
+$clean();
+unset($_SERVER['REMOTE_ADDR']);
+
+test('DMG-10: UTF-8 olmayan satırlar süzgeçten kaçmaz', function () {
+    $m = Exporter::matcher('Gökhan');
+    ok($m("user=GÖKHAN ip=1\n") && $m("user=g\xF6khan ip=1\n") && $m("user=Gökhan ad=\xFE\xFF\n"));
+    ok(!$m("user=ahmet \xFE\n"));
+    ok(Exporter::matcher('05321234567')("\xFE\xF0 tel=05321234567\n"));
+    ok(Exporter::matcher('10.10.5.23')("\xFE 10.10.5.23 x") && !Exporter::matcher('10.10.5.23')("\xFE 10.10.5.230 x"));
+});
+test('DMG-15: eşleşen satırlar paketlenirken belleğe alınmaz', function () use ($put, $op) {
+    $h = '10.77.0.1';
+    $d = date('Y-m-d', strtotime(Sealer::today() . ' -3 days'));
+    $sid = Sources::save(['host' => $h, 'name' => 'Büyük', 'kind' => 'other']);
+    $f = Store::dir('spool') . "/$h/$d.log";
+    Store::ensure(dirname($f), 0777);
+    $line = "$d" . 'T10:00:00+03:00 ' . $h . ' cihaz ' . str_repeat('x', 180) . " BULUNAN\n";
+    $o = fopen($f, 'wb');
+    for ($i = 0; $i < 200; $i++) { fwrite($o, str_repeat($line, 1000)); }
+    fclose($o);
+    Sealer::sealFile($h, $d, $f);
+    $code = '$d = json_decode($argv[2], true); require $argv[1] . "/../src/bootstrap.php"; Damga\Config::set("paths", $d["paths"]); Damga\Config::set("tsa", $d["tsa"]);
+        Damga\Auth::actAs($d["op"]); echo Damga\Exporter::create($d["in"], $d["op"]["id"]), " ", intdiv(memory_get_peak_usage(true), 1048576);';
+    $arg = json_encode(['paths' => Config::get('paths'), 'tsa' => Config::get('tsa'), 'op' => $op, 'in' => ['authority' => 'A', 'letter_no' => '1', 'letter_date' => $d,
+        'date_from' => $d, 'date_to' => $d, 'filter_text' => 'BULUNAN', 'sources' => [$sid]]]);
+    $out = Tsa::run([PHP_BINARY, '-d', 'memory_limit=24M', '-r', $code, __DIR__, $arg]);
+    ok((bool) preg_match('/^TLP-\S+ \d+$/', trim($out)), $out);
+    $x = Db::one('SELECT * FROM exports WHERE code = ?', [explode(' ', trim($out))[0]]);
+    ok((int) $x['lines_matched'] === 200000);
+    ok(!glob(Store::dir('exports') . '/*.part'), 'geçici dosya kaldı');
+});
+test('DMG-17: bozuk durum dosyası yalnızca o müşteriyi etkiler', function () use ($root) {
+    $r = "$root/bozuk";
+    $good = json_encode(['musteri' => 'iyi', 'zaman_unix' => time(), 'kontroller' => ['job' => ['durum' => 'ok', 'baslik' => 'x', 'aciklama' => '']]]);
+    $cases = ['iyi' => $good, 'b1' => '{"kontroller":[1,"x",{"durum":[],"baslik":{}}],"zaman_unix":"dün","kurum":[1],"disk":5,"son_kayit":{"a":1},"bakiye":"çok"}',
+        'b2' => '[]', 'b3' => 'null', 'b4' => '"x"', 'b5' => str_repeat('[', 5000), 'b6' => str_repeat(' ', 70000) . $good,
+        'b7' => json_encode(['zaman_unix' => time(), 'kontroller' => ['a' => ['durum' => 'süper', 'baslik' => 'x']]]),
+        'b8' => json_encode(['zaman_unix' => time() + 999999, 'kontroller' => []])];
+    foreach ($cases as $n => $body) { mkdir("$r/$n/durum", 0777, true); file_put_contents("$r/$n/durum/durum.json", $body); }
+    mkdir("$r/b9/durum", 0777, true);
+    symlink("$r/iyi/durum/durum.json", "$r/b9/durum/durum.json");
+    $rows = array_column(Merkez::read($r), null, 'ad');
+    ok(count($rows) === 10 && $rows['iyi']['degerlendirme']['durum'] === 'ok', json_encode($rows['iyi']['degerlendirme']));
+    foreach ($rows as $n => $x) { ok($n === 'iyi' || $x['degerlendirme']['durum'] === 'crit', "$n sorunlu görünmüyor"); }
+    file_put_contents("$root/merkez.php", '<?php return ' . var_export(['merkez' => ['kok' => $r]], true) . ';');
+    putenv("DAMGA_CONFIG=$root/merkez.php");
+    try {
+        $html = Tsa::run([PHP_BINARY, '-d', 'display_errors=stderr', '-r', '$_SERVER["REQUEST_URI"] = "/"; require $argv[1];', __DIR__ . '/../merkez/public/index.php']);
+    } finally {
+        putenv('DAMGA_CONFIG=' . __DIR__ . '/config.test.php');
+    }
+    ok(str_contains($html, '10 müşteri') && str_contains($html, '</html>'), 'panel açılmadı');
+});
+test('DMG-05: parola http:// ile dış adrese gönderilmez', function () use ($root) {
+    ok(Tsa::confidential('https://zd.ornek.tr/tsa') && Tsa::confidential('http://127.0.0.1:9/x') && !Tsa::confidential('http://zd.ornek.tr') && !Tsa::confidential('http://localhost.ornek.tr'));
+    $old = Config::get('tsa');
+    Config::set('tsa', ['mode' => 'rfc3161', 'url' => 'http://192.0.2.1/tsa', 'username' => 'u', 'password' => 'p', 'ca_file' => "$root/tsa/ca.crt"]);
+    Tsa::resetSecret();
+    try { throws(fn () => Tsa::stamp(str_repeat('a', 64), "$root/x.tsr"), 'şifresiz'); } finally { Config::set('tsa', $old); Tsa::resetSecret(); }
+});
+test('DMG-20: başka bir isteğin yanıtı kabul edilmez', function () use ($root) {
+    // Sunucu, aynı özet için önceden alınmış (nonce'u farklı) bir yanıtı tekrar gönderiyor.
+    $sha = hash('sha256', 'tekrar');
+    $cnf = "$root/state/tsa.cnf";
+    Tsa::run(['openssl', 'ts', '-query', '-digest', $sha, '-sha256', '-cert', '-out', "$root/eski.tsq"]);
+    Tsa::run(['openssl', 'ts', '-reply', '-config', $cnf, '-queryfile', "$root/eski.tsq", '-out', "$root/eski.tsr"]);
+    file_put_contents("$root/tekrar.php", '<?php readfile(' . var_export("$root/eski.tsr", true) . ');');
+    $port = random_int(20000, 40000);
+    $p = proc_open([PHP_BINARY, '-S', "127.0.0.1:$port", "$root/tekrar.php"], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pp);
+    $old = Config::get('tsa');
+    try {
+        for ($i = 0; $i < 50 && !($c = (function () use ($port) { try { return fsockopen('127.0.0.1', $port); } catch (\Throwable) { return false; } })()); $i++) { usleep(100000); }
+        Config::set('tsa', ['mode' => 'rfc3161', 'url' => "http://127.0.0.1:$port/", 'ca_file' => "$root/tsa/ca.crt"]);
+        Tsa::verify($sha, "$root/eski.tsr"); // damganın kendisi geçerli
+        throws(fn () => Tsa::stamp($sha, "$root/yeni.tsr"), 'nonce');
+    } finally { proc_terminate($p); proc_close($p); Config::set('tsa', $old); }
+});
+test('DMG-01: tanımsız kaynak sayısı sınırlı; kayıtlar silinmez, bekler', function () {
+    $sp = Store::dir('spool');
+    $day = date('Y-m-d', strtotime(Sealer::today() . ' -1 day'));
+    for ($i = 1; $i <= 110; $i++) { mkdir("$sp/172.31.9.$i"); file_put_contents("$sp/172.31.9.$i/$day.log", "x\n"); }
+    Sealer::scan();
+    $n = (int) Db::value('SELECT COUNT(*) FROM sources WHERE auto_registered = 1 AND is_active = 1');
+    ok($n === Sealer::MAX_UNKNOWN && Sealer::$waiting > 0, "$n kaynak");
+    Sealer::seal(null, 0);
+    ok(count(glob("$sp/172.31.9.*/$day.log")) === Sealer::$waiting, 'bekleyen kayıtlar tutmuyor');
+    Db::exec("UPDATE sources SET auto_registered = 0 WHERE auto_registered = 1");
+    Sealer::scan();
+    ok(Sealer::$waiting === 0);
+});
+test('reddedilen kayıtlar dosyası sınırlı büyür', function () {
+    $f = Store::dir('spool') . '/reddedilen.log';
+    file_put_contents($f, str_repeat("satir\n", 1000) . "SON\n");
+    ok(!Sealer::trimRejected(10000, 100) && Sealer::trimRejected(5000, 100));
+    clearstatcache();
+    ok(filesize($f) === 0 && str_ends_with((string) file_get_contents(Store::dir('state') . '/reddedilen-son.log'), "SON\n"));
+});
+test('DMG-02: şema hesabı ve anahtar ayrı dosyadan okunur', function () use ($root) {
+    mkdir("$root/conf");
+    file_put_contents("$root/conf/config.php", "<?php\nreturn [\n    'db' => ['dsn' => 'd', 'user' => 'u', 'pass' => 'p'],\n    // Yorum\n    'db_migrate' => [\n        'dsn' => 'd', 'user' => 'm',\n        'pass' => 'eski',\n    ],\n    'debug' => false,\n];\n");
+    putenv('DAMGA_YENI_PAROLA=yeni');
+    Tsa::run([PHP_BINARY, __DIR__ . '/../deploy/config-ayir.php', "$root/conf"]);
+    putenv('DAMGA_YENI_PAROLA');
+    $c = require "$root/conf/config.php"; $m = require "$root/conf/migrate.php";
+    ok(!isset($c['db_migrate']) && $c['debug'] === false && $m === ['dsn' => 'd', 'user' => 'm', 'pass' => 'yeni']);
+    ok(str_contains((string) file_get_contents("$root/conf/config.php"), '// Yorum'));
+    ok((fileperms("$root/conf/migrate.php") & 0777) === 0600);
+});
 
 echo "\n" . ($failed ? "\033[31m$failed başarısız\033[0m, " : '') . "$passed başarılı\n";
 exit($failed ? 1 : 0);

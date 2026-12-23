@@ -9,9 +9,10 @@ User=damga-seal
 Group=damga-seal
 SupplementaryGroups=damga
 UMask=0027
-# rsyslog dosyaları 0640 açar (sistem umask'ı); mühürlenen günün dosyası
-# silinebilsin diye grup yazma izni verilir. "+" bu satırı root olarak çalıştırır.
-ExecStartPre=+/usr/bin/chmod -R g+rwX /var/lib/damga/spool
+# rsyslog dizinleri sistem umask'ıyla açar; mühürlenen günün dosyası silinebilsin
+# diye grup yazma izni verilir. "+" komutu yetkili başlatır, runuser hemen syslog
+# kullanıcısına düşürür: yalnızca rsyslog'un kendi dosyalarının izni değişebilir.
+ExecStartPre=-+/usr/sbin/runuser -u syslog -- /usr/bin/chmod -R -f g+rwX /var/lib/damga/spool
 ExecStart=/usr/bin/php /opt/damga/bin/run.php
 Nice=5
 IOSchedulingClass=best-effort

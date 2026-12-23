@@ -19,7 +19,10 @@
 #   --admin-name "AD"     İlk yöneticinin adı (varsayılan: Yönetici)
 #   --org "KURUM"         Yerel zaman damgası sertifikasındaki kurum adı
 #   --syslog-port N       Syslog portu, UDP ve TCP (varsayılan: 514)
-#   --syslog-from CIDR    Syslog'u yalnızca bu ağdan kabul et (UFW; ör. 10.0.0.0/8)
+#   --syslog-from CIDR    Syslog'u yalnızca bu ağlardan kabul et (UFW ve rsyslog; virgülle
+#                         birden çok: 10.0.0.0/8,192.168.1.5). Verilmezse yeni kurulumda
+#                         yalnızca özel ağlar (10/8, 172.16/12, 192.168/16) kabul edilir.
+#   --syslog-herkese-acik Syslog'u her adresten kabul et (önerilmez)
 #   --demo                Yönetici yerine demo verisini yükle (sunum için)
 #
 # Zaman damgası sağlayıcısı (zorunlu; tanımlanmazsa panelde "Kurulum
@@ -54,6 +57,7 @@ ADMIN_NAME="Yönetici"
 ORG="Damga"
 SYSLOG_PORT=514
 SYSLOG_FROM=""
+SYSLOG_ACIK=0
 DEMO=0
 TLS=1
 TLS_CERT=""
@@ -78,6 +82,7 @@ while [[ $# -gt 0 ]]; do
     --org)         ORG="$2"; shift 2 ;;
     --syslog-port) SYSLOG_PORT="$2"; shift 2 ;;
     --syslog-from) SYSLOG_FROM="$2"; shift 2 ;;
+    --syslog-herkese-acik) SYSLOG_ACIK=1; shift ;;
     --demo)        DEMO=1; shift ;;
     --no-tls)      TLS=0; shift ;;
     --tls-cert)    TLS_CERT="$2"; shift 2 ;;
@@ -92,7 +97,7 @@ while [[ $# -gt 0 ]]; do
     --relp-port)   RELP_PORT="$2"; shift 2 ;;
     --merkez-adi)  MERKEZ_ADI="$2"; shift 2 ;;
     --merkez-adres) MERKEZ_ADRES="$2"; shift 2 ;;
-    -h|--help)     sed -n '2,48p' "$0"; exit 0 ;;
+    -h|--help)     awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *) echo "Bilinmeyen seçenek: $1" >&2; exit 2 ;;
   esac
 done
@@ -101,6 +106,13 @@ SCHEME=https; [[ $TLS -eq 0 ]] && SCHEME=http
 [[ -n "$KAMUSM_ID" ]] && TSA_KIND=kamusm   # --tsa-url ile birlikte verilirse Kamu SM adresi olur
 [[ -z "$KAMUSM_ID" || "$KAMUSM_ID" =~ ^[0-9]+$ ]] || { echo "Kamu SM müşteri numarası yalnızca rakam olmalı: $KAMUSM_ID" >&2; exit 2; }
 [[ -z "$TSA_URL" || "$TSA_URL" =~ ^https?:// ]] || { echo "Geçersiz --tsa-url: $TSA_URL" >&2; exit 2; }
+if [[ -n "$TSA_USER" && ! "$TSA_URL" =~ ^https:// && ! "$TSA_URL" =~ ^http://(localhost|127\.0\.0\.1)[:/] ]]; then
+  echo "--tsa-user ile parola gönderilir; --tsa-url https:// ile başlamalı." >&2; exit 2
+fi
+for c in ${SYSLOG_FROM//,/ }; do
+  [[ "$c" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/([0-9]|[12][0-9]|3[0-2]))?$ || ( "$c" == *:* && "$c" =~ ^[0-9A-Fa-f:]+(/[0-9]{1,3})?$ ) ]] \
+    || { echo "Geçersiz --syslog-from: $c (ör. 10.0.0.0/8 ya da 192.168.1.5)" >&2; exit 2; }
+done
 [[ -z "$TSA_CA" || -f "$TSA_CA" ]] || { echo "Kök sertifika dosyası yok: $TSA_CA" >&2; exit 2; }
 [[ -z "$TLS_CERT$TLS_KEY" || ( -f "$TLS_CERT" && -f "$TLS_KEY" ) ]] || { echo "--tls-cert ve --tls-key birlikte, var olan dosyalar olarak verilmeli." >&2; exit 2; }
 [[ -z "$RELP_PORT" || "$RELP_PORT" =~ ^[0-9]+$ ]] || { echo "Geçersiz --relp-port: $RELP_PORT" >&2; exit 2; }
@@ -115,6 +127,7 @@ if [[ -n "$MUSTERI" ]]; then
   BACKUP_DIR=/var/backups/damga-musteri/$MUSTERI
   APP_USER=damga-$MUSTERI
   SEAL_USER=damga-$MUSTERI-s
+  SPOOL_GRUP=damga-$MUSTERI-g
   DB_NAME=damga_$MUSTERI
   DB_APP_USER=dm_${MUSTERI}_app
   DB_MIG_USER=dm_${MUSTERI}_mig
@@ -128,6 +141,7 @@ else
   BACKUP_DIR=/var/backups/damga
   APP_USER=damga
   SEAL_USER=damga-seal
+  SPOOL_GRUP=damga-spool
   DB_NAME=damga
   DB_APP_USER=damga_app
   DB_MIG_USER=damga_migrate
@@ -144,6 +158,8 @@ warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 as_app()  { runuser -u "$APP_USER"  -- env DAMGA_CONFIG="$CONF_DIR/config.php" "$@"; }
 as_seal() { runuser -u "$SEAL_USER" -- env DAMGA_CONFIG="$CONF_DIR/config.php" "$@"; }
+
+. "$SRC_DIR/deploy/ortak.sh"
 
 [[ $EUID -eq 0 ]] || die "root olarak çalıştırın: sudo $0"
 . /etc/os-release
@@ -176,14 +192,13 @@ TZ_NOW="$(cat /etc/timezone 2>/dev/null || timedatectl show -p Timezone --value 
 # --------------------------------------------------------------------- Kullanıcılar ve dizinler
 # APP_USER  : web uygulaması (PHP-FPM). Arşivi okur, yazamaz.
 # SEAL_USER : zamanlayıcı. Arşive yazar, zaman damgası anahtarını okur.
-# syslog    : rsyslog. Yalnızca spool'a yazar.
+# syslog    : rsyslog. Yalnızca spool'a yazar (ortak grup: SPOOL_GRUP).
 # Müşteri kipinde her müşterinin kendi kullanıcıları, dizinleri ve veritabanı
 # hesapları vardır; bir müşterinin kullanıcısı diğerinin dosyalarını okuyamaz.
 say "Sistem kullanıcıları ve dizinler"
 id -u "$APP_USER"  >/dev/null 2>&1 || useradd --system --home-dir "$APP_DIR" --shell /usr/sbin/nologin "$APP_USER"
 id -u "$SEAL_USER" >/dev/null 2>&1 || useradd --system --home-dir "$DATA_DIR" --shell /usr/sbin/nologin "$SEAL_USER"
 usermod -aG "$APP_USER" "$SEAL_USER"
-id -u syslog >/dev/null 2>&1 && usermod -aG "$SEAL_USER" syslog
 if [[ -n "$MUSTERI" ]]; then
   id -u damga-merkez >/dev/null 2>&1 || useradd --system --home-dir /var/lib/damga-merkez --shell /usr/sbin/nologin damga-merkez
   install -d -o root -g root -m 0755 /etc/damga-musteri /var/lib/damga-musteri
@@ -194,7 +209,7 @@ install -d -o root -g root -m 0755 "$APP_DIR"
 install -d -o root -g "$APP_USER" -m 0750 "$CONF_DIR"
 install -d -o root -g root -m 0751 "$DATA_DIR"
 install -d -o "$APP_USER" -g "$APP_USER" -m 0700 "$DATA_DIR/sessions"
-install -d -o syslog -g "$SEAL_USER" -m 2770 "$DATA_DIR/spool"
+spool_grubu "$DATA_DIR" "$SPOOL_GRUP" "$SEAL_USER"
 install -d -o "$SEAL_USER" -g "$APP_USER" -m 2750 "$DATA_DIR/archive"
 # v0.2 ve öncesinde damga dosyaları (.tsr) damga-seal grubunda kalıyordu; web
 # uygulaması okuyamıyordu. Arşivdeki her şey damga grubunda olmalı.
@@ -237,6 +252,8 @@ if [[ -n "$TSA_KIND" ]]; then
     read -r -s -p "    Zaman damgası parolası: " TSA_PASS; echo
   fi
   [[ "$TSA_KIND" == kamusm && -z "$TSA_PASS" ]] && die "Kamu SM parolası gerekli: DAMGA_TSA_PASSWORD ortam değişkeniyle verin."
+  [[ "$TSA_KIND" == kamusm && ${#TSA_PASS} -lt 16 && ! "$TSA_URL" =~ ^https:// ]] \
+    && warn "Kamu SM parolası 16 karakterden kısa. İstekler şifresiz (http) gider; ağı dinleyen biri kısa parolayı bulabilir. Kamu SM'den uzun ve rastgele bir parola belirleyin."
   if [[ -n "$TSA_CA" ]]; then
     openssl x509 -in "$TSA_CA" -noout 2>/dev/null || die "Kök sertifika PEM biçiminde değil: $TSA_CA"
     # Önceki sağlayıcının kökü silinmez: eski damgalar da doğrulanmaya devam eder.
@@ -278,7 +295,6 @@ fi
 
 # --------------------------------------------------------------------- Veritabanı
 say "Veritabanı"
-gen_pass() { openssl rand -base64 36 | tr -dc 'A-Za-z0-9' | head -c 32; }
 if [[ ! -f "$CONF_DIR/config.php" ]]; then
   APP_PASS="$(gen_pass)"; MIG_PASS="$(gen_pass)"
   sed -e "s/__DB_NAME__/$DB_NAME/g" -e "s/__APP_PASS__/$APP_PASS/" -e "s/__MIGRATE_PASS__/$MIG_PASS/" \
@@ -297,7 +313,6 @@ if [[ ! -f "$CONF_DIR/config.php" ]]; then
 // install.sh tarafından üretildi: $(date -Iseconds)
 return [
     'db' => ['dsn' => 'mysql:unix_socket=/run/mysqld/mysqld.sock;dbname=$DB_NAME;charset=utf8mb4', 'user' => '$DB_APP_USER', 'pass' => '$APP_PASS'],
-    'db_migrate' => ['dsn' => 'mysql:unix_socket=/run/mysqld/mysqld.sock;dbname=$DB_NAME;charset=utf8mb4', 'user' => '$DB_MIG_USER', 'pass' => '$MIG_PASS'],
     'secure_cookies' => $([[ $TLS -eq 1 ]] && echo true || echo false),
     'debug' => false,
     'app_url' => '$SCHEME://$DOMAIN',
@@ -311,9 +326,17 @@ $EXTRA_CONF
 PHP
   chown root:"$APP_USER" "$CONF_DIR/config.php"
   chmod 0640 "$CONF_DIR/config.php"
+  ( umask 077; cat > "$CONF_DIR/migrate.php" <<PHP
+<?php
+// Şema hesabı: yalnızca bin/migrate.php kullanır. Yalnızca root okur; web uygulaması göremez.
+return ['dsn' => 'mysql:unix_socket=/run/mysqld/mysqld.sock;dbname=$DB_NAME;charset=utf8mb4', 'user' => '$DB_MIG_USER', 'pass' => '$MIG_PASS'];
+PHP
+  )
 else
-  echo "    $CONF_DIR/config.php mevcut; veritabanı hesaplarına dokunulmadı."
+  echo "    $CONF_DIR/config.php mevcut."
+  migrate_ayir "$CONF_DIR" "$DB_MIG_USER"
 fi
+uygulama_anahtari "$CONF_DIR" "$APP_USER"
 
 say "Migration'lar"
 DAMGA_CONFIG="$CONF_DIR/config.php" php "$APP_DIR/bin/migrate.php"
@@ -326,7 +349,34 @@ fi
 # --------------------------------------------------------------------- rsyslog
 if [[ -z "$MUSTERI" ]]; then
   say "Syslog dinleyicisi (UDP/TCP $SYSLOG_PORT)"
-  sed "s/__PORT__/$SYSLOG_PORT/g" "$SRC_DIR/deploy/rsyslog/damga.conf" > /etc/rsyslog.d/30-damga.conf
+  # İzinli ağlar kaydedilir; betik seçeneksiz yeniden çalışınca aynı kalır.
+  IZIN_FILE="$CONF_DIR/syslog-izin"
+  OZEL_AGLAR="10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+  if [[ $SYSLOG_ACIK -eq 1 ]]; then
+    IZIN=acik
+  elif [[ -n "$SYSLOG_FROM" ]]; then
+    IZIN="$SYSLOG_FROM"
+  elif [[ -s "$IZIN_FILE" ]]; then
+    IZIN="$(head -1 "$IZIN_FILE")"
+  elif [[ -f /etc/rsyslog.d/30-damga.conf ]]; then
+    IZIN=acik   # eski kurulum: çalışan cihazların kaydı kesilmesin, aşağıda uyarılır
+  else
+    IZIN="$OZEL_AGLAR"
+  fi
+  ESKI_IZIN="$(head -1 "$IZIN_FILE" 2>/dev/null || true)"
+  echo "$IZIN" > "$IZIN_FILE"; chmod 0644 "$IZIN_FILE"
+  IZIN_LINES="# (her adres kabul edilir)"
+  if [[ "$IZIN" != acik ]]; then
+    L="127.0.0.1, [::1]"
+    for c in ${IZIN//,/ }; do
+      if [[ "$c" == *:* ]]; then
+        a="${c%/*}"; p="${c#*/}"; [[ "$p" == "$c" ]] && p=128; L="$L, [$a]/$p"
+      else L="$L, $c"; fi
+    done
+    IZIN_LINES="\$AllowedSender UDP, $L\n\$AllowedSender TCP, $L"
+    echo "    Kabul edilen adresler: ${IZIN//,/, }"
+  fi
+  sed -e "s/__PORT__/$SYSLOG_PORT/g" -e "s|^__IZIN__|$IZIN_LINES|" "$SRC_DIR/deploy/rsyslog/damga.conf" > /etc/rsyslog.d/30-damga.conf
   AA_PATH=/var/lib/damga/spool
 else
   say "Toplayıcı bağlantısı (RELP + TLS)"
@@ -399,13 +449,7 @@ if [[ -z "$MUSTERI" ]]; then
   install -m 0644 "$SRC_DIR/deploy/php-fpm/damga.conf" "/etc/php/$PHP_VER/fpm/pool.d/damga.conf"
 else
   # Her müşterinin ayrı havuzu: kendi kullanıcısı, kendi dizinleri, kendi geçici dizini.
-  sed -e "s/^\[damga\]/[$POOL]/" -e "s/^user = damga$/user = $APP_USER/" -e "s/^group = damga$/group = $APP_USER/" \
-      -e "s#/run/php/damga.sock#/run/php/$POOL.sock#" \
-      -e "s#^php_admin_value\[open_basedir\].*#php_admin_value[open_basedir] = $APP_DIR/:$CONF_DIR/:$DATA_DIR/:/etc/timezone#" \
-      -e "s#^php_admin_value\[session.save_path\].*#php_admin_value[session.save_path] = $DATA_DIR/sessions#" \
-      "$SRC_DIR/deploy/php-fpm/damga.conf" > "/etc/php/$PHP_VER/fpm/pool.d/$POOL.conf"
-  printf 'php_admin_value[upload_tmp_dir] = %s/tmp\nphp_admin_value[sys_temp_dir] = %s/tmp\nenv[DAMGA_CONFIG] = %s/config.php\nenv[TMPDIR] = %s/tmp\n' \
-    "$DATA_DIR" "$DATA_DIR" "$CONF_DIR" "$DATA_DIR" >> "/etc/php/$PHP_VER/fpm/pool.d/$POOL.conf"
+  havuz_yaz "$POOL" "$APP_USER" "$CONF_DIR" "$DATA_DIR" "/etc/php/$PHP_VER/fpm/pool.d/$POOL.conf"
 fi
 php-fpm${PHP_VER} -t >/dev/null 2>&1 || die "PHP-FPM yapılandırması geçersiz. Ayrıntı: sudo php-fpm${PHP_VER} -t"
 svc enable php${PHP_VER}-fpm; svc restart php${PHP_VER}-fpm
@@ -427,8 +471,8 @@ if [[ $TLS -eq 1 ]]; then
 fi
 NGINX_TEMPLATE="$SRC_DIR/deploy/nginx/damga.conf"
 [[ $TLS -eq 0 ]] && NGINX_TEMPLATE="$SRC_DIR/deploy/nginx/damga-http.conf"
-sed "s#/run/php/damga.sock#/run/php/$POOL.sock#" "$SRC_DIR/deploy/nginx/damga-common.conf" > "/etc/nginx/snippets/$SITE-common.conf"
-sed -e "s/__DOMAIN__/$DOMAIN/g" -e "s#/etc/nginx/snippets/damga-common.conf#/etc/nginx/snippets/$SITE-common.conf#" \
+nginx_ortak "$SITE" "$POOL"
+sed -e "s/__DOMAIN__/$DOMAIN/g" -e "s/__ZONE__/$(zone_adi "$SITE")/g" -e "s#/etc/nginx/snippets/damga-common.conf#/etc/nginx/snippets/$SITE-common.conf#" \
     -e "s#/etc/ssl/damga/damga.crt#$CRT#" -e "s#/etc/ssl/damga/damga.key#$KEY#" \
     "$NGINX_TEMPLATE" > "/etc/nginx/sites-available/$SITE.conf"
 ln -sf "/etc/nginx/sites-available/$SITE.conf" "/etc/nginx/sites-enabled/$SITE.conf"
@@ -476,13 +520,25 @@ if [[ $FIREWALL -eq 1 ]] && command -v ufw >/dev/null; then
   ufw allow 'Nginx Full' >/dev/null
   PORT_OPEN="$SYSLOG_PORT"; LABEL="Damga syslog"
   if [[ -n "$MUSTERI" ]]; then PORT_OPEN="$RELP_PORT/tcp"; LABEL="Damga $MUSTERI toplayici"; fi
-  if [[ -n "$SYSLOG_FROM" ]]; then
-    ufw allow from "$SYSLOG_FROM" to any port "${PORT_OPEN%/tcp}" ${MUSTERI:+proto tcp} comment "$LABEL" >/dev/null
-  else
+  if [[ -n "$MUSTERI" && -z "$SYSLOG_FROM" ]]; then
+    ufw allow "$PORT_OPEN" comment "$LABEL" >/dev/null   # toplayıcı sertifikası gerekir
+  elif [[ -n "$MUSTERI" ]]; then
+    for c in ${SYSLOG_FROM//,/ }; do ufw allow from "$c" to any port "$RELP_PORT" proto tcp comment "$LABEL" >/dev/null; done
+  elif [[ "$IZIN" == acik ]]; then
     ufw allow "$PORT_OPEN" comment "$LABEL" >/dev/null
-    [[ -z "$MUSTERI" ]] && warn "Syslog portu herkese açıldı. Yalnızca cihazlarınıza açmak için: --syslog-from 10.0.0.0/8"
+  else
+    if [[ -n "$ESKI_IZIN" && "$ESKI_IZIN" != acik && "$ESKI_IZIN" != "$IZIN" ]]; then
+      for c in ${ESKI_IZIN//,/ }; do ufw delete allow from "$c" to any port "$PORT_OPEN" >/dev/null 2>&1 || true; done
+    fi
+    for c in ${IZIN//,/ }; do ufw allow from "$c" to any port "$PORT_OPEN" comment "$LABEL" >/dev/null; done
+    ufw delete allow "$PORT_OPEN" >/dev/null 2>&1 || true   # önceki "herkese açık" kural kalmasın
   fi
   ufw --force enable >/dev/null || warn "UFW etkinleştirilemedi."
+fi
+if [[ -z "$MUSTERI" && "$IZIN" == acik ]]; then
+  warn "Syslog portu her adresten kayıt kabul ediyor: dışarıdan biri arşive kayıt ekleyebilir. Kapatmak için: sudo ./deploy/install.sh --domain $DOMAIN --syslog-from CIHAZLARIN_AGI"
+elif [[ -z "$MUSTERI" && "$IZIN" == "$OZEL_AGLAR" ]]; then
+  warn "Syslog yalnızca özel ağlardan (10/8, 172.16/12, 192.168/16) kabul ediliyor. Cihazlarınızın ağına daraltmak için: --syslog-from 192.168.1.0/24"
 fi
 
 # --------------------------------------------------------------------- İlk kullanıcı

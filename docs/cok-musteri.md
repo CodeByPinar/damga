@@ -16,7 +16,7 @@ hotspot         ┘                      otela.damga.ornek.com   ← müşterini
 - **Her müşteri ayrı bir Damga'dır.** Aynı kod (`/opt/damga`) kullanılır ama her müşterinin kendi veritabanı ve veritabanı hesapları, kendi Linux kullanıcıları, kendi dizinleri, kendi web adresi, kendi zaman damgası hesabı ve toplayıcıları için kendi portu vardır.
 - **Müşteriler birbirinin kaydını göremez.** Ayrım uygulama kodunda değil, işletim sistemi ve veritabanı seviyesindedir. Bir müşterinin web uygulamasında hata olsa bile diğer müşterinin dosyalarını okuyamaz, veritabanına bağlanamaz.
 - **Toplayıcı:** Müşterinin ağındaki küçük bir Linux makinedir. Cihazlar logu ona gönderir. O da her kaydı, cihazın iç IP adresi ve kaydın ulaştığı anla birlikte merkeze şifreli (TLS) ve onaylı (RELP) iletir. Merkeze ulaşamazsa kayıtları diskte bekletir.
-- **Sertifika:** Her toplayıcının merkezin imzaladığı kendi sertifikası vardır (`müşteri.toplayıcı`). Bir müşterinin portu yalnızca o müşterinin toplayıcılarını kabul eder. Başka müşterinin geçerli sertifikasıyla bağlanma denemesi reddedilir.
+- **Sertifika:** Her toplayıcının merkezin imzaladığı kendi sertifikası vardır (`müşteri.toplayıcı.ek`; ek her pakette farklıdır). Bir müşterinin portu yalnızca o müşterinin toplayıcılarını kabul eder. Başka müşterinin geçerli sertifikasıyla bağlanma denemesi reddedilir.
 - **Damga Merkez paneli:** Tüm müşterilerin durumunu tek ekranda gösterir: kayıt geliyor mu, zamanlayıcı çalışıyor mu, doğrulama, zaman damgası bakiyesi, disk. Panel her müşterinin yazdığı **durum özetini** okur. Loglara, cihaz adreslerine ve veritabanlarına erişimi yoktur.
 
 ## Kurulum
@@ -84,7 +84,7 @@ Panel parola ile korunur (nginx). Sorun çıktığında e-posta için `/etc/damg
 | `damga-musteri durum --kontrol` | Sorunlu müşteri varsa çıkış kodu 1: Zabbix ya da başka izleme sistemine bağlanabilir |
 | `damga-musteri ekle AD --domain ...` | Yeni müşteri; var olan müşteride ayarları günceller (ör. zaman damgası sağlayıcısı eklemek) |
 | `damga-musteri toplayici-ekle AD TOPLAYICI` | Yeni toplayıcı paketi |
-| `damga-musteri toplayici-sil AD TOPLAYICI` | Toplayıcının bağlanma iznini kaldırır (çalınan ya da değişen makine) |
+| `damga-musteri toplayici-sil AD TOPLAYICI` | Toplayıcının sertifikasını geçersiz kılar (çalınan ya da değişen makine). Aynı adla yenisi eklense de eski sertifika çalışmaz |
 | `damga-musteri durdur AD` | Web sitesini, zamanlayıcıyı ve toplayıcı portunu kapatır. Veriler, veritabanı ve arşiv yerinde kalır |
 | `damga-musteri baslat AD` | Durdurulan müşteriyi açar |
 | `damga-musteri guncelle` | Depo klasöründen: kodu günceller, her müşteride önce veritabanı yedeği alır, sonra migration uygular |
@@ -95,7 +95,7 @@ Müşteriyi tamamen kaldırmak (verileri silmek) bilerek komuta konmadı. 5651 k
 
 | Yol | Sahip | İçerik |
 |---|---|---|
-| `/etc/damga-musteri/otela/` | root:damga-otela 750 | `config.php`, zaman damgası anahtarları, `musteri.env` (adres, port), `toplayicilar` |
+| `/etc/damga-musteri/otela/` | root:damga-otela 750 | `config.php`, `app-key.php`, `migrate.php` (yalnızca root), zaman damgası anahtarları, `musteri.env` (adres, port), `toplayicilar` |
 | `/var/lib/damga-musteri/otela/spool/<cihaz-ip>/` | syslog:damga-otela-s 2770 | Bugünün kayıtları |
 | `/var/lib/damga-musteri/otela/archive/` | damga-otela-s:damga-otela 2750 | Mühürlü günler ve damgalar |
 | `/var/lib/damga-musteri/otela/durum/durum.json` | damga-otela-s:damga-merkez 2750 | Merkezin okuduğu durum özeti |
@@ -103,7 +103,7 @@ Müşteriyi tamamen kaldırmak (verileri silmek) bilerek komuta konmadı. 5651 k
 | `/etc/rsyslog.d/31-damga-otela.conf` | root 644 | Müşterinin portu ve kabul ettiği toplayıcılar (üretilir; elle değiştirmeyin) |
 | `/etc/damga-merkez/ca/` | root 700 | Toplayıcı sertifikalarını imzalayan kök. **Ayrıca yedekleyin.** |
 
-Kullanıcılar: `damga-otela` (web), `damga-otela-s` (mühürleme), `damga-merkez` (panel). Veritabanı: `damga_otela`, hesaplar `dm_otela_app` ve `dm_otela_mig`. Zamanlayıcılar: `damga-run@otela.timer`, `damga-backup@otela.timer`.
+Kullanıcılar: `damga-otela` (web), `damga-otela-s` (mühürleme), `damga-merkez` (panel). Gelen kayıt dizininin grubu `damga-otela-g`. Veritabanı: `damga_otela`, hesaplar `dm_otela_app` ve `dm_otela_mig`. Zamanlayıcılar: `damga-run@otela.timer`, `damga-backup@otela.timer`.
 
 ## Neler denendi
 

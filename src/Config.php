@@ -29,12 +29,28 @@ final class Config
                         self::$values['tsa'] = $p + (self::$values['tsa'] ?? []);
                     }
                 }
+                self::extras(dirname($file));
                 return;
             }
         }
         throw new \RuntimeException(
             'Yapılandırma bulunamadı. config/config.example.php dosyasını /etc/damga/config.php olarak kopyalayın.'
         );
+    }
+
+    /**
+     * config.php'nin yanındaki ayrı dosyalar:
+     *   migrate.php  şema hesabı (db_migrate). Yalnızca root okur; web uygulaması göremez.
+     *   app-key.php  veritabanındaki gizli değerlerin şifreleme anahtarı.
+     */
+    private static function extras(string $dir): void
+    {
+        foreach (['migrate.php' => 'db_migrate', 'app-key.php' => 'app_key'] as $name => $key) {
+            $f = "$dir/$name";
+            if (!isset(self::$values[$key]) && is_file($f) && is_readable($f)) {
+                self::$values[$key] = require $f;
+            }
+        }
     }
 
     /** Yalnızca testler için: çalışma anında bir anahtarı ezer (ör. 'ldap'). */

@@ -28,7 +28,8 @@ if (PHP_SAPI === 'cli-server' && $path !== '/' && is_file(__DIR__ . $path)) {
 }
 
 try {
-    Auth::startSession();
+    // Yeni oturum yalnızca giriş sayfasında açılır (CSRF belirteci için).
+    Auth::startSession($path === '/login');
     if ($method === 'POST') {
         Csrf::verify();
     }

@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-const DAMGA_VERSION = '0.4.1';
+const DAMGA_VERSION = '0.4.2';
 const DAMGA_ROOT = __DIR__ . '/..';
 
 spl_autoload_register(static function (string $class): void {

@@ -4,7 +4,8 @@
 #   sudo ./damga-toplayici/kur.sh [--port 514] [--izin 192.168.1.0/24] [--kuyruk 20g]
 #
 #   --port N        Cihazların log göndereceği port, UDP ve TCP (varsayılan: 514)
-#   --izin CIDR     UFW açıksa portu yalnızca bu ağa aç (ör. cihazların bulunduğu ağ)
+#   --izin CIDR     Yalnızca bu ağdan kayıt kabul et (UFW açıksa). Verilmezse özel ağlar:
+#                   10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
 #   --kuyruk BOYUT  Merkeze ulaşılamadığında diskte bekletilecek en fazla kayıt (varsayılan: 20g)
 #
 # Tekrar çalıştırmak güvenlidir: sertifikaları ve ayarı yeniler.
@@ -17,7 +18,7 @@ while [[ $# -gt 0 ]]; do
     --port)   PORT="$2"; shift 2 ;;
     --izin)   IZIN="$2"; shift 2 ;;
     --kuyruk) KUYRUK="$2"; shift 2 ;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "Bilinmeyen seçenek: $1" >&2; exit 2 ;;
   esac
 done
@@ -115,11 +116,19 @@ echo "    rsyslog güncellemede hemen yeniden başlamaz; gerekirse gece 04:30'da
 
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
   say "Güvenlik duvarı"
-  if [[ -n "$IZIN" ]]; then
-    ufw allow from "$IZIN" to any port "$PORT" comment 'Damga toplayici' >/dev/null
+  if [[ -z "$IZIN" ]] && ufw show added 2>/dev/null | grep -qE "^ufw allow $PORT( |$)"; then
+    warn "Port $PORT herkese açık (önceki kurulumdan). Yalnızca cihazlarınıza açmak için: --izin 192.168.1.0/24"
   else
-    ufw allow "$PORT" comment 'Damga toplayici' >/dev/null
-    warn "Port $PORT herkese açıldı. Yalnızca cihazlarınıza açmak için: --izin 192.168.1.0/24"
+    for c in ${IZIN:-10.0.0.0/8 172.16.0.0/12 192.168.0.0/16}; do
+      ufw allow from "$c" to any port "$PORT" comment 'Damga toplayici' >/dev/null
+    done
+    ufw delete allow "$PORT" >/dev/null 2>&1 || true
+    if [[ -n "$IZIN" ]]; then
+      for c in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+        [[ "$c" == "$IZIN" ]] || ufw delete allow from "$c" to any port "$PORT" >/dev/null 2>&1 || true
+      done
+    fi
+    [[ -n "$IZIN" ]] || warn "Port $PORT yalnızca özel ağlara açıldı. Cihazlarınızın ağına daraltmak için: --izin 192.168.1.0/24"
   fi
 fi
 

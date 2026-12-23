@@ -11,7 +11,7 @@ Group=damga-%i-s
 SupplementaryGroups=damga-%i
 Environment=DAMGA_CONFIG=/etc/damga-musteri/%i/config.php
 UMask=0027
-ExecStartPre=+/usr/bin/chmod -R g+rwX /var/lib/damga-musteri/%i/spool
+ExecStartPre=-+/usr/sbin/runuser -u syslog -- /usr/bin/chmod -R -f g+rwX /var/lib/damga-musteri/%i/spool
 ExecStart=/usr/bin/php /opt/damga/bin/run.php
 Nice=5
 IOSchedulingClass=best-effort

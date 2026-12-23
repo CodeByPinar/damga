@@ -16,6 +16,9 @@ namespace Damga;
  */
 final class Merkez
 {
+    /** Durum özetinin en büyük boyutu (normalde 3-4 KB). */
+    private const MAX_BYTES = 65536;
+
     /** Bu süreden eski özet "durum bilgisi gelmiyor" sayılır (saniye). */
     public const STALE = 1800;
 
@@ -98,6 +101,10 @@ final class Merkez
         }
         $worst = 'ok';
         $issues = [];
+        if (!empty($snap['bozuk'])) {
+            $worst = 'crit';
+            $issues[] = 'Durum dosyası bozuk: beklenen biçimde değil';
+        }
         foreach ((array) ($snap['kontroller'] ?? []) as $c) {
             $st = (string) ($c['durum'] ?? 'crit');
             if (!isset(self::RANK[$st])) {
@@ -115,8 +122,86 @@ final class Merkez
         if ($stale) {
             $worst = 'crit';
             array_unshift($issues, 'Durum bilgisi ' . self::minutes($age) . ' gelmiyor: zamanlayıcı çalışmıyor olabilir');
+        } elseif ($age < -self::STALE) {
+            $worst = 'crit';
+            array_unshift($issues, 'Durum bilgisinin zamanı ileride: saat ayarını kontrol edin');
         }
         return ['durum' => $worst, 'sorunlar' => $issues, 'eski' => $stale];
+    }
+
+    /**
+     * Müşteriden gelen özeti beklenen türlere çevirir. Uymayan alan boş
+     * bırakılır ve özet 'bozuk' işaretlenir; bir müşterinin hatalı dosyası
+     * diğerlerinin görünmesini engellemez.
+     */
+    public static function normalize(mixed $d): array
+    {
+        $bad = !is_array($d) || !is_array($d['kontroller'] ?? null) || !is_int($d['zaman_unix'] ?? null);
+        $d = is_array($d) ? $d : [];
+        $str = static function (mixed $v, int $max = 200) use (&$bad): ?string {
+            if ($v === null) {
+                return null;
+            }
+            if (!is_string($v)) {
+                $bad = true;
+                return null;
+            }
+            return mb_substr($v, 0, $max);
+        };
+        $int = static function (mixed $v) use (&$bad): ?int {
+            if ($v !== null && (!is_int($v) || $v < 0)) {
+                $bad = true;
+                return null;
+            }
+            return $v;
+        };
+        $time = static function (mixed $v) use ($str, &$bad): ?string {
+            $v = $str($v, 40);
+            if ($v !== null && strtotime($v) === false) {
+                $bad = true;
+                return null;
+            }
+            return $v;
+        };
+        $sub = static function (string $k) use ($d, &$bad): array {
+            $v = $d[$k] ?? [];
+            if (!is_array($v)) {
+                $bad = true;
+                return [];
+            }
+            return $v;
+        };
+        $checks = [];
+        foreach (array_slice($sub('kontroller'), 0, 40, true) as $k => $c) {
+            if (!is_array($c)) {
+                $bad = true;
+                continue;
+            }
+            $st = $str($c['durum'] ?? null);
+            if ($st === null || !isset(self::RANK[$st])) {
+                $bad = true;
+                $st = 'crit';
+            }
+            $checks[mb_substr((string) $k, 0, 40)] = ['durum' => $st, 'baslik' => $str($c['baslik'] ?? null) ?? '?', 'aciklama' => $str($c['aciklama'] ?? null, 500) ?? ''];
+        }
+        $n = $sub('sayilar');
+        $disk = $sub('disk');
+        $out = [
+            'musteri'     => $str($d['musteri'] ?? null),
+            'kurum'       => $str($d['kurum'] ?? null),
+            'surum'       => $str($d['surum'] ?? null, 20),
+            'zaman'       => $time($d['zaman'] ?? null),
+            'zaman_unix'  => $int($d['zaman_unix'] ?? null) ?? 0,
+            'kontroller'  => $checks,
+            'sayilar'     => array_map(static fn (string $k) => $int($n[$k] ?? null) ?? 0, ['kaynak' => 'kaynak', 'bugun_bayt' => 'bugun_bayt',
+                'saklanan_gun' => 'saklanan_gun', 'saklanan_bayt' => 'saklanan_bayt']),
+            'son_kayit'   => $time($d['son_kayit'] ?? null),
+            'son_calisma' => $time($d['son_calisma'] ?? null),
+            'tsa'         => $str($d['tsa'] ?? null),
+            'bakiye'      => $int($d['bakiye'] ?? null),
+            'disk'        => ['bos' => $int($disk['bos'] ?? null), 'toplam' => $int($disk['toplam'] ?? null)],
+        ];
+        return $out + ['bozuk' => $bad];
     }
 
     /**
@@ -133,9 +218,10 @@ final class Merkez
             }
             $file = "$dir/durum/durum.json";
             $snap = null;
-            if (is_readable($file)) {
-                $data = json_decode((string) file_get_contents($file), true);
-                $snap = is_array($data) ? $data : null;
+            // Dosyayı müşterinin kullanıcısı yazar: bağlantı, boru ya da dev dosya okunmaz.
+            if (is_file($file) && !is_link($file) && is_readable($file)) {
+                $raw = (string) file_get_contents($file, false, null, 0, self::MAX_BYTES + 1);
+                $snap = self::normalize(strlen($raw) > self::MAX_BYTES ? null : json_decode($raw, true, 8));
             }
             $out[] = ['ad' => $name, 'ozet' => $snap, 'degerlendirme' => self::evaluate($snap, $now)];
         }

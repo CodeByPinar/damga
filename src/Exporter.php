@@ -67,78 +67,96 @@ final class Exporter
         $list = [];
         $cpModes = [];
         $matched = 0;
-        $re = $filter !== null ? self::pattern($filter) : null;
-        $hits = $re ? fopen('php://temp', 'w+') : null;
-        foreach ($seals as $s) {
-            $gz = Store::archivePath($s['file_path']);
-            if (!is_file($gz) || !hash_equals($s['sha256'], (string) hash_file('sha256', $gz))) {
-                throw new \DomainException("Mühürlü dosya bulunamadı ya da değişmiş: {$s['file_path']}. Doğrulama çalıştırın.");
+        $match = $filter !== null ? self::matcher($filter) : null;
+        // Eşleşen satırlar diske yazılır: milyonlarca satır belleğe sığmaz.
+        $hitsFile = "$zipPath.txt.part";
+        try {
+            $hits = $match ? fopen($hitsFile, 'wb') : null;
+            if ($hits === false) {
+                throw new \RuntimeException('Geçici dosya açılamadı.');
             }
-            $name = 'kayitlar/' . $s['file_path'];
-            $zip->addFile($gz, $name);
-            $sums[$name] = $s['sha256'];
-            if ($s['token_path'] && is_file($t = Store::archivePath($s['token_path']))) {
-                $zip->addFile($t, 'kayitlar/' . $s['token_path']);
-                $sums['kayitlar/' . $s['token_path']] = hash_file('sha256', $t);
-            }
-            if ($re) {
-                $h = gzopen($gz, 'rb');
-                while (($line = gzgets($h)) !== false) {
-                    if (preg_match($re, $line)) {
-                        fwrite($hits, $s['host'] . ' | ' . rtrim($line, "\r\n") . "\n");
-                        $matched++;
+            foreach ($seals as $s) {
+                $gz = Store::archivePath($s['file_path']);
+                if (!is_file($gz) || !hash_equals($s['sha256'], (string) hash_file('sha256', $gz))) {
+                    throw new \DomainException("Mühürlü dosya bulunamadı ya da değişmiş: {$s['file_path']}. Doğrulama çalıştırın.");
+                }
+                $name = 'kayitlar/' . $s['file_path'];
+                $zip->addFile($gz, $name);
+                $sums[$name] = $s['sha256'];
+                if ($s['token_path'] && is_file($t = Store::archivePath($s['token_path']))) {
+                    $zip->addFile($t, 'kayitlar/' . $s['token_path']);
+                    $sums['kayitlar/' . $s['token_path']] = hash_file('sha256', $t);
+                }
+                if ($match) {
+                    $h = gzopen($gz, 'rb');
+                    while (($line = gzgets($h)) !== false) {
+                        if ($match($line)) {
+                            $row = $s['host'] . ' | ' . rtrim($line, "\r\n") . "\n";
+                            if (fwrite($hits, $row) !== strlen($row)) {
+                                throw new \RuntimeException('Eşleşen kayıtlar yazılamadı (disk dolu olabilir).');
+                            }
+                            $matched++;
+                        }
+                    }
+                    gzclose($h);
+                } else {
+                    $matched += (int) $s['line_count'];
+                }
+                $s['checkpoints'] = Db::all('SELECT c.id, c.taken_at, c.file_path, i.bytes, i.sha256, cs.token_path, cs.mode
+                                               FROM checkpoint_items i JOIN checkpoints c ON c.id = i.checkpoint_id
+                                               LEFT JOIN checkpoint_stamps cs ON cs.checkpoint_id = c.id
+                                              WHERE i.source_id = ? AND i.day = ? AND i.part = ? ORDER BY i.bytes',
+                    [$s['source_id'], $s['day'], $s['part']]);
+                foreach ($s['checkpoints'] as $c) {
+                    foreach (array_filter([$c['file_path'], $c['token_path']]) as $rel) {
+                        $zn = 'ara-muhurler/' . basename($rel);
+                        if (!isset($sums[$zn]) && is_file($f = Store::archivePath($rel))) {
+                            $zip->addFile($f, $zn);
+                            $sums[$zn] = hash_file('sha256', $f);
+                        }
+                    }
+                    if ($c['mode']) {
+                        $cpModes[$c['mode']] = true;
                     }
                 }
-                gzclose($h);
-            } else {
-                $matched += (int) $s['line_count'];
+                $list[] = $s;
             }
-            $s['checkpoints'] = Db::all('SELECT c.id, c.taken_at, c.file_path, i.bytes, i.sha256, cs.token_path, cs.mode
-                                           FROM checkpoint_items i JOIN checkpoints c ON c.id = i.checkpoint_id
-                                           LEFT JOIN checkpoint_stamps cs ON cs.checkpoint_id = c.id
-                                          WHERE i.source_id = ? AND i.day = ? AND i.part = ? ORDER BY i.bytes',
-                [$s['source_id'], $s['day'], $s['part']]);
-            foreach ($s['checkpoints'] as $c) {
-                foreach (array_filter([$c['file_path'], $c['token_path']]) as $rel) {
-                    $zn = 'ara-muhurler/' . basename($rel);
-                    if (!isset($sums[$zn]) && is_file($f = Store::archivePath($rel))) {
-                        $zip->addFile($f, $zn);
-                        $sums[$zn] = hash_file('sha256', $f);
-                    }
-                }
-                if ($c['mode']) {
-                    $cpModes[$c['mode']] = true;
+            if ($hits) {
+                fclose($hits);
+                $zip->addFile($hitsFile, 'eslesen-kayitlar.txt');
+                $sums['eslesen-kayitlar.txt'] = hash_file('sha256', $hitsFile);
+            }
+            // Paketteki damgaları doğrulamak için gereken kök sertifikalar (tek dosyada).
+            $bundle = '';
+            foreach (array_unique(array_merge(array_filter(array_column($list, 'mode')), array_keys($cpModes))) as $m) {
+                $c = $m === 'local' ? (string) Config::get('tsa.ca_public', '/etc/damga/tsa-ca.crt') : Tsa::caFile($m);
+                if ($c !== '' && is_readable($c)) {
+                    $bundle .= rtrim((string) file_get_contents($c)) . "\n";
                 }
             }
-            $list[] = $s;
-        }
-        if ($hits) {
-            rewind($hits);
-            $body = stream_get_contents($hits);
-            fclose($hits);
-            $zip->addFromString('eslesen-kayitlar.txt', $body);
-            $sums['eslesen-kayitlar.txt'] = hash('sha256', $body);
-        }
-        // Paketteki damgaları doğrulamak için gereken kök sertifikalar (tek dosyada).
-        $bundle = '';
-        foreach (array_unique(array_merge(array_filter(array_column($list, 'mode')), array_keys($cpModes))) as $m) {
-            $c = $m === 'local' ? (string) Config::get('tsa.ca_public', '/etc/damga/tsa-ca.crt') : Tsa::caFile($m);
-            if ($c !== '' && is_readable($c)) {
-                $bundle .= rtrim((string) file_get_contents($c)) . "\n";
+            if ($bundle !== '') {
+                $zip->addFromString('tsa-kok.crt', $bundle);
+                $sums['tsa-kok.crt'] = hash('sha256', $bundle);
             }
-        }
-        if ($bundle !== '') {
-            $zip->addFromString('tsa-kok.crt', $bundle);
-            $sums['tsa-kok.crt'] = hash('sha256', $bundle);
-        }
-        $readme = self::readme($code, compact('authority', 'letterNo', 'letterDate', 'from', 'to', 'filter', 'note', 'matched'), $list, isset($sums['tsa-kok.crt']));
-        $zip->addFromString('OKU-BENI.txt', $readme);
-        $sums['OKU-BENI.txt'] = hash('sha256', $readme);
-        ksort($sums);
-        $zip->addFromString('SHA256SUMS', implode('', array_map(static fn ($n, $h) => "$h  $n\n", array_keys($sums), $sums)));
-        if (!$zip->close()) {
-            @unlink($tmp);
-            throw new \RuntimeException('Paket yazılamadı.');
+            $readme = self::readme($code, compact('authority', 'letterNo', 'letterDate', 'from', 'to', 'filter', 'note', 'matched'), $list, isset($sums['tsa-kok.crt']));
+            $zip->addFromString('OKU-BENI.txt', $readme);
+            $sums['OKU-BENI.txt'] = hash('sha256', $readme);
+            ksort($sums);
+            $zip->addFromString('SHA256SUMS', implode('', array_map(static fn ($n, $h) => "$h  $n\n", array_keys($sums), $sums)));
+            if (!$zip->close()) {
+                throw new \RuntimeException('Paket yazılamadı.');
+            }
+        } catch (\Throwable $e) {
+            // Yarım paket yazılmasın.
+            unset($zip);
+            if (is_file($tmp)) {
+                unlink($tmp);
+            }
+            throw $e;
+        } finally {
+            if (is_file($hitsFile)) {
+                unlink($hitsFile);
+            }
         }
         rename($tmp, $zipPath);
         @chmod($zipPath, 0440);
@@ -193,6 +211,30 @@ final class Exporter
             return '/(?<![0-9a-fA-F.:])' . preg_quote($f, '/') . '(?![0-9a-fA-F]|\.\d)/';
         }
         return '/' . preg_quote($f, '/') . '/iu';
+    }
+
+    /**
+     * Satır süzgeci. Cihazlar UTF-8 dışında (ör. Windows-1254) satır da
+     * gönderir; böyle bir satır atlanmaz: önce geçerli kısımları, sonra
+     * Windows-1254 olarak çözülmüş hali aranır.
+     * @return callable(string):bool
+     */
+    public static function matcher(string $f): callable
+    {
+        $re = self::pattern($f);
+        $test = static function (string $s) use ($re): bool {
+            $r = preg_match($re, $s);
+            if ($r === false) {
+                throw new \RuntimeException('Süzgeç uygulanamadı: ' . preg_last_error_msg());
+            }
+            return $r === 1;
+        };
+        if (!str_ends_with($re, 'u')) {
+            return $test; // IP ve MAC desenleri bayt düzeyinde çalışır.
+        }
+        return static fn (string $line): bool => mb_check_encoding($line, 'UTF-8')
+            ? $test($line)
+            : $test(mb_scrub($line, 'UTF-8')) || $test(mb_convert_encoding($line, 'UTF-8', 'Windows-1254'));
     }
 
     /** Paketteki eşleşen satırlardan ilk bölümü (önizleme). */

@@ -9,8 +9,8 @@ declare(strict_types=1);
 //
 // Kullanım: sudo -u damga-seal php bin/seed-demo.php
 // (Arşive yazabilmek ve zaman damgası anahtarını okuyabilmek için damga-seal.)
-// GÜVENLİK: Veritabanında kullanıcı varsa çalışmaz. Demo parolası herkesçe
-// bilinir; bu betik yalnızca deneme/sunum kurulumları içindir.
+// GÜVENLİK: Veritabanında kullanıcı varsa çalışmaz. Parola rastgele üretilir
+// ve bir kez yazılır; bu betik yalnızca deneme/sunum kurulumları içindir.
 
 require __DIR__ . '/../src/bootstrap.php';
 
@@ -29,7 +29,8 @@ if ((int) Db::value('SELECT COUNT(*) FROM users') > 0) {
     exit(1);
 }
 
-const DEMO_PASSWORD = 'demo-parola-2026';
+// Her kurulumda farklı; yalnızca bu çıktıda görünür.
+$demoPassword = 'demo-' . bin2hex(random_bytes(8));
 const DAYS = 45;
 
 $users = [];
@@ -40,7 +41,7 @@ foreach ([
 ] as $key => [$email, $name, $role]) {
     $users[$key] = [
         'id' => Db::insert('INSERT INTO users (email, name, role, password_hash) VALUES (?, ?, ?, ?)',
-            [$email, $name, $role, password_hash(DEMO_PASSWORD, PASSWORD_DEFAULT)]),
+            [$email, $name, $role, password_hash($demoPassword, PASSWORD_DEFAULT)]),
         'email' => $email, 'name' => $name, 'role' => $role, 'totp_enabled' => 0,
     ];
 }
@@ -85,7 +86,10 @@ for ($i = 0; $i < 25; $i++) {
 $spool = Store::dir('spool');
 $write = static function (string $host, string $day, array $lines, ?int $mtime) use ($spool): void {
     $dir = "$spool/$host";
-    Store::ensure($dir, 02770);
+    if (!is_dir($dir)) {
+        Store::ensure($dir, 02770);
+        chmod($dir, 02770); // rsyslog aynı dizine yazabilsin (umask'tan bağımsız)
+    }
     $f = "$dir/$day.log";
     file_put_contents($f, implode("\n", $lines) . "\n", FILE_APPEND);
     if ($mtime !== null) {
@@ -179,4 +183,4 @@ printf("  %d gün mühürlendi, %d zaman damgası, dışa aktarım %s, doğrulam
 foreach ($users as $u) {
     printf("  %-26s %-9s %s\n", $u['email'], $u['role'], $u['name']);
 }
-echo "Parola (hepsi): " . DEMO_PASSWORD . "\n";
+echo "Parola (hepsi): " . $demoPassword . " (bir daha gösterilmez)\n";
