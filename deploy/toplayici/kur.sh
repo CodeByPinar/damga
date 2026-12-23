@@ -65,6 +65,54 @@ rsyslogd -N1 >/dev/null 2>&1 || { rsyslogd -N1 2>&1 | tail -5 >&2; die "rsyslog 
 systemctl enable rsyslog >/dev/null 2>&1 || true
 systemctl restart rsyslog
 
+say "Güncelleme sırasında kesinti olmasın"
+# BAŞLA: güncelleme ayarı
+# rsyslog kapalıyken cihazların gönderdiği kayıt kaybolur. Ubuntu'da needrestart, otomatik
+# güncellemedeki her paketten sonra rsyslog'u yeniden başlatabilir (bir sabahta 10'dan fazla).
+# Bunu kapatıyoruz; gerekiyorsa gece bir kez yeniden başlatılır.
+install -d -m 0755 /etc/needrestart/conf.d
+cat > /etc/needrestart/conf.d/damga-toplayici.conf <<'NR'
+# Damga Toplayıcı: rsyslog'u her paket güncellemesinde yeniden başlatma.
+# Gerekirse damga-toplayici-yenile.timer gece bir kez başlatır.
+$nrconf{override_rc}{qr(^rsyslog)} = 0;
+NR
+cat > /usr/local/sbin/damga-toplayici-yenile <<'YN'
+#!/bin/sh
+# rsyslog güncellenmiş (diskten silinmiş eski) dosyalarla çalışıyorsa yeniden başlatır.
+PID=$(systemctl show -p MainPID --value rsyslog)
+[ "${PID:-0}" -gt 0 ] || { echo "rsyslog çalışmıyor, başlatılıyor"; exec systemctl start rsyslog; }
+if grep -qE ' /usr/.*\(deleted\)$' "/proc/$PID/maps"; then
+  rsyslogd -N1 >/dev/null 2>&1 || { echo "rsyslog yapılandırması geçersiz; yeniden başlatılmadı" >&2; exit 1; }
+  echo "Güncellenmiş kütüphane var, rsyslog yeniden başlatılıyor"
+  exec systemctl restart rsyslog
+fi
+echo "Yeniden başlatma gerekmiyor"
+YN
+chmod 0755 /usr/local/sbin/damga-toplayici-yenile
+cat > /etc/systemd/system/damga-toplayici-yenile.service <<'SV'
+[Unit]
+Description=Damga Toplayıcı: güncelleme sonrası gerekiyorsa rsyslog'u yeniden başlat
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/damga-toplayici-yenile
+SV
+cat > /etc/systemd/system/damga-toplayici-yenile.timer <<'TM'
+[Unit]
+Description=Damga Toplayıcı: gece rsyslog denetimi
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target
+TM
+systemctl daemon-reload
+systemctl enable --now damga-toplayici-yenile.timer >/dev/null 2>&1
+# BİTİR: güncelleme ayarı
+echo "    rsyslog güncellemede hemen yeniden başlamaz; gerekirse gece 04:30'da bir kez başlar."
+
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
   say "Güvenlik duvarı"
   if [[ -n "$IZIN" ]]; then

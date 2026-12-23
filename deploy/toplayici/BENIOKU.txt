@@ -2,7 +2,7 @@ Damga Toplayıcı
 ===============
 
 Bu paket, kurumunuzun ağındaki cihazların (güvenlik duvarı, DHCP sunucusu,
-hotspot) syslog kayıtlarını toplayıp Damga Merkez'e şifreli ve kayıpsız
+hotspot) syslog kayıtlarını toplayıp Damga Merkez'e şifreli ve onaylı
 ileten küçük bir yapılandırmadır. Kayıtlar merkezde mühürlenir ve zaman
 damgası alınır.
 
@@ -19,6 +19,10 @@ Kurulum
 Sonra cihazlarınızı syslog'u bu makinenin adresine, 514 portuna gönderecek
 şekilde ayarlayın. Merkeze ulaşılamazsa kayıtlar diskte bekler ve bağlantı
 gelince gönderilir.
+
+Bu makine ya da üzerindeki rsyslog kapalıyken cihazların gönderdiği kayıtlar
+alınamaz. Bu yüzden rsyslog paket güncellemelerinde hemen yeniden başlatılmaz;
+gerekirse gece 04:30 civarında bir kez başlatılır.
 
 Paketteki toplayici.key özel anahtardır. Kurulumdan sonra paketi silin.
 Anahtar kaybolursa ya da makine değişirse hizmet sağlayıcınızdan yeni paket isteyin.
