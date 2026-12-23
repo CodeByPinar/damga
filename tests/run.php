@@ -481,6 +481,29 @@ test('MAC süzgeci ayraçtan bağımsız', function () use ($ex, $op) {
     $p = Exporter::preview(Db::one('SELECT * FROM exports WHERE code = ?', [$c]));
     ok(count($p) >= 2 && (bool) array_filter($p, static fn ($l) => str_contains($l, '02:11:22:33:44:55')));
 });
+test('süzgeç: cihazların yazdığı biçimler bulunur, benzer adresler bulunmaz', function () {
+    $hit = static fn (string $f, string $line): bool => (Exporter::matcher($f))($line);
+    foreach ([
+        ['10.10.5.23', 'Built outbound TCP connection 8 for outside:93.184.216.34/443 to inside:10.10.5.23/51544'],
+        ['10.10.5.23', 'user#01110.10.5.23#011ok'],
+        ['10.10.5.23', 'ilk satır#01210.10.5.23 ikinci satır'],
+        ['2001:db8::1', 'user#0112001:db8::1#011ok'],
+        ['ayse.yilmaz', "user=ayse.yilmaz dept=M\xFCd\xFCrl\xFCk"],
+        ['müdürlük', "user=ayse.yilmaz dept=M\xFCd\xFCrl\xFCk"],
+        ['şube', "dept=\xFEube"],
+        ['şube', "dept=şube user=kesik\xC5"],
+    ] as [$f, $line]) {
+        ok($hit($f, $line), "bulunamadı: $f");
+    }
+    foreach ([
+        ['10.10.5.23', 'inside:110.10.5.23/1'],
+        ['10.10.5.23', 'inside:10.10.5.231/1'],
+        ['10.10.5.23', '1.10.10.5.23'],
+        ['2001:db8::1', 'a:2001:db8::1'],
+    ] as [$f, $line]) {
+        ok(!$hit($f, $line), "yanlış eşleşti: $line");
+    }
+});
 test('pakette ara mühürler var ve bağımsız doğrulanır', function () use ($ex, $op, $dh, $day, $root) {
     $c = Exporter::create($ex(['date_from' => $day(6), 'date_to' => $day(6), 'sources' => [$dh], 'filter_text' => '']), $op['id']);
     $z = new ZipArchive();

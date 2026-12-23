@@ -199,7 +199,9 @@ final class Exporter
     /**
      * Süzgeç deseni. MAC adresi yazılmışsa ayraçtan bağımsız eşleşir
      * (3c:22:fb…, 3C-22-FB…, 3c22.fb…); IP adresi tam sınırla eşleşir
-     * (10.0.0.1 araması 10.0.0.15'i bulmaz).
+     * (10.0.0.1 araması 10.0.0.15'i bulmaz). Cisco ASA'nın "inside:10.0.0.1/443"
+     * yazımı ve rsyslog'un denetim karakterleri yerine yazdığı #011 (sekme),
+     * #012 gibi kodlar da sınır sayılır.
      */
     public static function pattern(string $f): string
     {
@@ -208,7 +210,8 @@ final class Exporter
             return '/' . implode('[:\-.]?', str_split($hex)) . '/i';
         }
         if (filter_var($f, FILTER_VALIDATE_IP)) {
-            return '/(?<![0-9a-fA-F.:])' . preg_quote($f, '/') . '(?![0-9a-fA-F]|\.\d)/';
+            $colon = str_contains($f, ':') ? ':' : '';
+            return '/(?:(?<![0-9a-fA-F.' . $colon . '])|(?<=#0[0-3][0-7]))' . preg_quote($f, '/') . '(?![0-9a-fA-F]|\.\d)/';
         }
         return '/' . preg_quote($f, '/') . '/iu';
     }
